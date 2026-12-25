@@ -1,6 +1,6 @@
 {
   "name": "yxl-dsh-daily-report",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "description": "每日日报写盘：格式强校验 + 未完成事项承继 + git / 目录素材参考来源；DSH 0.3 设置页可配置日报目录、目录选择与图片识别；附 CLI 供定时弹窗复用同一份逻辑",
   "license": "MIT",

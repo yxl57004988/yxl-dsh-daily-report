@@ -3,6 +3,56 @@
 把「每日日报」做成 DSH 插件：**格式强校验 + 未完成事项承继 + git 提交证据 + 目录素材 + DSH 会话证据**，
 并提供一条可选的**定时确认弹窗**。
 
+## 按 DSH 版本选择标签（重要）
+
+| 你的 DSH 版本 | 插件版本 / 标签 | 安装命令 |
+|---|---|---|
+| `0.3.0-rc.5`（0.3.x 线） | `0.3.0` / `v0.3.0` | `dsh plugin --profile <profile> add "github:yxl57004988/yxl-dsh-daily-report#v0.3.0"` |
+
+> 请带上 `#v0.3.0` 标签，或固定到完整 commit（见「安装（GitHub，非 npm）」）。
+> 本插件目前只有 DSH 0.3 线，未适配 0.2.x；`0.4.0-alpha.1` 也不在支持范围内。
+
+## 版本与兼容性
+
+- 插件版本：`0.3.0`（Git tag：`v0.3.0`）
+- 支持的 DSH：`^0.3.0-rc.5`（即 `>=0.3.0-rc.5 <0.4.0-0`）
+- 已验证：`0.3.0-rc.5`
+- 依赖：Cordis `4.2.1`、schemastery `3.20.x`、dsh-tools `0.3.0-rc.5`
+
+说明：
+
+- 官方 DSH 0.3.x 还有 `0.3.0-alpha.1`、`0.3.0-rc.1`–`rc.4`，但它们不在本插件
+  `engines.dsh` 支持范围内，也未逐版本验证；`0.4.0-alpha.1` 属于下一条线。
+
+## 安装（GitHub，非 npm）
+
+本插件不发布到 npm，直接用 GitHub 安装。
+
+方式一：DSH 插件管理器里填 Git 仓库地址 `https://github.com/yxl57004988/yxl-dsh-daily-report`。
+方式二：命令行安装并锁定标签：
+
+```powershell
+dsh plugin --profile <profile> add "github:yxl57004988/yxl-dsh-daily-report#v0.3.0"
+```
+
+也可以固定到完整 commit（便于复现）：
+
+```powershell
+dsh plugin --profile <profile> add "github:yxl57004988/yxl-dsh-daily-report#<40位commit>"
+```
+
+安装后确认：
+
+```powershell
+dsh --profile <profile> --dump-config | Select-String "yxl-dsh-daily-report"
+```
+
+- `lib/` 已随仓库入库，GitHub 安装直接使用产物，安装期不需要运行构建脚本
+  （`package.json` 没有 `prepare` / `postinstall`）
+- 插件未发布 npm；GitHub 安装的版本更新不会像 npm 包那样自动发现，升级时请用上面的命令
+  按标签重装或固定到新 commit
+- 安装后先到 **设置 → 日报 → 日报目录** 填一个目录（没有默认值）
+
 ## 它解决什么
 
 日报有两条入口，共用同一份校验与落盘逻辑：
