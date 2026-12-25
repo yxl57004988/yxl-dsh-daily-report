@@ -445,32 +445,49 @@ export async function enrichDirectoryImages(
 }
 
 /**
- * 按生效配置完成一次完整的目录素材采集（扫描 + 可选图片识别）。
- * @param options - 生效配置（含目录相关开关与 llm）。
- * @param date - 目标日期 yyyy-mm-dd。
- * @returns 目录证据；未启用或目录不可用时 `ok:false`（或空 items），不抛异常。
+ * 生效的素材目录列表：新数组优先，其次旧的单值 `directoryPath`；去空、去重。
+ * @param options - 含 directoryPaths / directoryPath 的配置。
+ * @returns 目录列表；空数组表示未配置。
  */
-export async function collectDirectoryEvidence(options: DailyOptions, date: string): Promise<DirectoryEvidence> {
-  const evidence = scanDirectory({
-    dir: options.directoryPath,
-    date,
-    match: options.directoryMatch,
-    maxDepth: options.directoryMaxDepth,
-    maxFiles: options.directoryMaxFiles,
-    textChars: options.directoryTextChars,
-    readImages: options.directoryReadImages,
-    maxImages: options.directoryMaxImages,
-    llm: options.llm,
-    excludePaths: [options.reportRoot],
-  })
-  if (evidence.ok) {
-    await enrichDirectoryImages(evidence, {
+export function directoryDirList(options: Pick<DailyOptions, 'directoryPaths' | 'directoryPath'>): string[] {
+  const fromArray = (options.directoryPaths ?? []).map((dir) => dir.trim()).filter((dir) => dir.length > 0)
+  if (fromArray.length > 0) return [...new Set(fromArray)]
+  const legacy = (options.directoryPath ?? '').trim()
+  return legacy.length > 0 ? [legacy] : []
+}
+
+/**
+ * 逐个素材目录采集证据（多选目录）；每个目录独立扫描、独立识别图片。
+ * @param options - 生效配置。
+ * @param date - 目标日期。
+ * @returns 每个目录一条证据；目录不可用也各自返回 ok:false，由调用方决定如何展示。
+ */
+export async function collectDirectoryEvidenceList(options: DailyOptions, date: string): Promise<DirectoryEvidence[]> {
+  const dirs = directoryDirList(options)
+  const results: DirectoryEvidence[] = []
+  for (const dir of dirs) {
+    const evidence = scanDirectory({
+      dir,
+      date,
+      match: options.directoryMatch,
+      maxDepth: options.directoryMaxDepth,
+      maxFiles: options.directoryMaxFiles,
+      textChars: options.directoryTextChars,
       readImages: options.directoryReadImages,
       maxImages: options.directoryMaxImages,
       llm: options.llm,
+      excludePaths: [options.reportRoot],
     })
+    if (evidence.ok) {
+      await enrichDirectoryImages(evidence, {
+        readImages: options.directoryReadImages,
+        maxImages: options.directoryMaxImages,
+        llm: options.llm,
+      })
+    }
+    results.push(evidence)
   }
-  return evidence
+  return results
 }
 
 /** 证据文本的总长度软上限（再长会挤占模型上下文）。 */

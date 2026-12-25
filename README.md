@@ -47,9 +47,11 @@ profile 的 `cordis.patch.yml`，保存后**立即生效，无需重启**。
 
 - **日报目录**（`reportRoot`）：输入框 +「选择目录」按钮（走 `ctx.uiWorkspace.pickDirectory()` 的 Host 原生目录选择器）
 - **参考来源**（可同时勾）：
-  - **Git 提交**：Git 仓库目录、最多提交条数
-  - **目录素材**：素材目录、当日判定（按创建时间 / 按修改时间）、递归层数、最多素材条数、
+  - **Git 提交**：Git 仓库（可多选，逐条「选择目录 / 移除」）、提交作者（`git --author`，留空读各仓库 `user.email`）、最多提交条数
+  - **目录素材**：素材目录（可多选）、当日判定（按创建时间 / 按修改时间）、递归层数、最多素材条数、
     「读取图片内容」开关、最多识别图片数、每个文本摘录字数
+  - **DSH 会话**：按工作区分组列出会话，可切「查看日期」（默认今天）或「显示全部日期（含更早的会话）」，
+    逐条勾选；每个会话最多摘录字数
 - 保存 / 放弃修改 / 未保存提示
 
 这些可编辑字段在 Config 里都是 `.volatile()`：`apply` 不把它们缓存成常量，每次 `daily_report`
@@ -72,6 +74,24 @@ profile 的 `cordis.patch.yml`，保存后**立即生效，无需重启**。
 
 这些只是**证据**（给模型归纳用，仍会提示「不要照抄路径/文件名/技术细节」）；写入日报正文
 仍走原来的格式强校验。目录读不到、没配置或识别失败都只会在回执里降级说明，不会让工具报错。
+
+### DSH 会话（参考来源 · 选项 3）怎么工作
+
+![Git 多仓库 / 提交作者 / DSH 会话](docs/settings-sessions.png)
+
+勾选 `includeSessionEvidence` 后，设置页用 `ctx` 的 `useWorkspaces` + `useSessions` 标准 Hook，
+按工作区分组列出会话（「当日」按最后更新时间判断；可切日期或用「显示全部日期」找更早的会话，
+方便补历史日报）。勾选结果存成 `sessionIds`。
+
+- 取证时用 host 的 `ctx.sessionPersistence.open(id, 'read')` 读日志，只取
+  `user/message` / `assistant/message` 里**事件时间属于目标日期**的消息；
+  `<system-reminder>`、审批策略变更、后台任务通知等环境注入的伪用户消息会被过滤；
+- 每个会话按 `sessionMaxChars`（默认 3000）限流：先放用户消息，再从最新助手消息往前补；
+  超出标「摘录已截断」；
+- 历史补报：在设置页选以前日期 → 勾选那天有消息的会话，然后调
+  `daily_report(work_date: 'yyyy-mm-dd')`（或把 work_date 传成过去日期）；
+- 注意：会话素材目前只在 **DSH host 的 `daily_report` 工具**里生效（需要 host 的
+  `sessionPersistence` 服务）；独立 `lib/cli.js` 不读会话。
 
 ## 两种调用方式（工具）
 
@@ -214,24 +234,30 @@ node lib\cli.js draft --save
 | `itemSoftChars` | `60` | 单条**建议**上限（只提示）。硬上限 120 字与禁用词表**不可配置** |
 | `inlinePendingItems` | `true` | 证据里是否附带上一份的未完成事项 |
 | `gitRepo` | `''` | git 仓库；留空按 `reportRoot` 反推（祖父目录） |
+| `gitRepos` | `[]` | 多个 git 仓库（优先于 `gitRepo`；空则回落到它/反推） |
+| `gitAuthor` | `''` | 提交作者过滤（`git --author`，邮箱或姓名）；留空读各仓库 `user.email` |
 | `gitMaxCommits` | `40` | 证据里最多列几条提交 |
 | `includeGitEvidence` | `true` | 是否取 git 证据 |
 | `includeDirectoryEvidence` | `false` | 是否取「目录素材」证据（选项 2） |
 | `directoryPath` | `''` | 素材目录 |
+| `directoryPaths` | `[]` | 多个素材目录（优先于 `directoryPath`） |
 | `directoryMatch` | `'created'` | 当日判定：`created` 创建时间 / `modified` 修改时间 |
 | `directoryMaxDepth` | `3` | 素材目录递归层数 |
 | `directoryMaxFiles` | `40` | 一次最多纳入多少条素材 |
 | `directoryReadImages` | `true` | 是否用大模型识别图片内容 |
 | `directoryMaxImages` | `6` | 一次最多识别多少张图片 |
 | `directoryTextChars` | `800` | 每个文本文件最多摘录多少字符 |
+| `includeSessionEvidence` | `false` | 是否取「DSH 会话」证据（选项 3） |
+| `sessionIds` | `[]` | 勾选的会话 id（设置页会话列表写入） |
+| `sessionMaxChars` | `3000` | 每个会话最多摘录多少字符 |
 | `includePromptGuidance` | `true` | 是否注册自带的日报口径系统提示 |
 | `draftOnOpen` | `true` | 弹窗打开时是否自动生成 AI 草稿 |
 
 ⚠️ 执行期兜底仍在 `resolveDailyConfig` 里（CLI 不经过 DSH 的 schema 解析）；
 改默认值时 `src/config.ts` 的 schema 默认值与兜底字面量要一起改。
 
-DSH 0.3 起，`reportRoot` / `gitRepo` / `gitMaxCommits` / `includeGitEvidence` 与目录素材
-这组字段声明为 `.volatile()`，所以设置页可编辑、改后免重启；其余字段仍是普通配置。
+DSH 0.3 起，`reportRoot` / git 相关 / 目录素材 / 会话素材这些可编辑字段都声明为
+`.volatile()`，所以设置页可编辑、改后免重启；其余字段仍是普通配置。
 
 ### 提示词在哪
 

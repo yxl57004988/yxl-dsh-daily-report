@@ -59,6 +59,10 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
    * 而日报明确禁止分支名/文件路径这类技术细节。
    */
   gitRepo: z<string, string, "volatile-defined">;
+  /** 多个 git 仓库目录（可多选）；非空优先于旧的单值 gitRepo。 */
+  gitRepos: z<NoInfer<string[]>, NoInfer<string[]>, "volatile-defined">;
+  /** 指定提交作者（git --author 的值，邮箱或姓名）；留空则读各仓库的 user.email。 */
+  gitAuthor: z<string, string, "volatile-defined">;
   /** 最多列出多少条提交（超过只给最近的，并标记 truncated）。 */
   gitMaxCommits: z<number, number, "volatile-defined">;
   /** 是否附带 git 证据（关掉就退化成纯手工/纯会话归纳）。 */
@@ -79,6 +83,8 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
   includeDirectoryEvidence: z<boolean, boolean, "volatile-defined">;
   /** 素材目录路径；其下递归查找当日命中 `directoryMatch` 的文件与文件夹。 */
   directoryPath: z<string, string, "volatile-defined">;
+  /** 多个素材目录（可多选）；非空优先于旧的单值 directoryPath。 */
+  directoryPaths: z<NoInfer<string[]>, NoInfer<string[]>, "volatile-defined">;
   /** 当日判定方式：`created` 按创建时间（Windows birthtime），`modified` 按修改时间。 */
   directoryMatch: z<"created" | "modified", "created" | "modified", "volatile-defined">;
   /** 素材目录递归深度（1 = 只看这一层）。 */
@@ -91,6 +97,12 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
   directoryMaxImages: z<number, number, "volatile-defined">;
   /** 每个文本文件最多摘录多少字符。 */
   directoryTextChars: z<number, number, "volatile-defined">;
+  /** 是否把勾选的 DSH 会话内容也算作参考来源。 */
+  includeSessionEvidence: z<boolean, boolean, "volatile-defined">;
+  /** 勾选的会话 id（设置页的会话勾选列表写入）。 */
+  sessionIds: z<NoInfer<string[]>, NoInfer<string[]>, "volatile-defined">;
+  /** 每个会话最多摘录多少字符。 */
+  sessionMaxChars: z<number, number, "volatile-defined">;
   /**
    * 大模型调用配置（草稿生成用）。
    *
@@ -149,6 +161,10 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
    * 而日报明确禁止分支名/文件路径这类技术细节。
    */
   gitRepo: z<string, string, "volatile-defined">;
+  /** 多个 git 仓库目录（可多选）；非空优先于旧的单值 gitRepo。 */
+  gitRepos: z<NoInfer<string[]>, NoInfer<string[]>, "volatile-defined">;
+  /** 指定提交作者（git --author 的值，邮箱或姓名）；留空则读各仓库的 user.email。 */
+  gitAuthor: z<string, string, "volatile-defined">;
   /** 最多列出多少条提交（超过只给最近的，并标记 truncated）。 */
   gitMaxCommits: z<number, number, "volatile-defined">;
   /** 是否附带 git 证据（关掉就退化成纯手工/纯会话归纳）。 */
@@ -169,6 +185,8 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
   includeDirectoryEvidence: z<boolean, boolean, "volatile-defined">;
   /** 素材目录路径；其下递归查找当日命中 `directoryMatch` 的文件与文件夹。 */
   directoryPath: z<string, string, "volatile-defined">;
+  /** 多个素材目录（可多选）；非空优先于旧的单值 directoryPath。 */
+  directoryPaths: z<NoInfer<string[]>, NoInfer<string[]>, "volatile-defined">;
   /** 当日判定方式：`created` 按创建时间（Windows birthtime），`modified` 按修改时间。 */
   directoryMatch: z<"created" | "modified", "created" | "modified", "volatile-defined">;
   /** 素材目录递归深度（1 = 只看这一层）。 */
@@ -181,6 +199,12 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
   directoryMaxImages: z<number, number, "volatile-defined">;
   /** 每个文本文件最多摘录多少字符。 */
   directoryTextChars: z<number, number, "volatile-defined">;
+  /** 是否把勾选的 DSH 会话内容也算作参考来源。 */
+  includeSessionEvidence: z<boolean, boolean, "volatile-defined">;
+  /** 勾选的会话 id（设置页的会话勾选列表写入）。 */
+  sessionIds: z<NoInfer<string[]>, NoInfer<string[]>, "volatile-defined">;
+  /** 每个会话最多摘录多少字符。 */
+  sessionMaxChars: z<number, number, "volatile-defined">;
   /**
    * 大模型调用配置（草稿生成用）。
    *
@@ -240,6 +264,10 @@ interface DailyOptions {
   inlinePendingItems: boolean;
   /** git 证据的仓库目录；空串表示按 reportRoot 反推。 */
   gitRepo: string;
+  /** 多个 git 仓库目录（已去空、去重）；空数组表示回落到 gitRepo / reportRoot 反推。 */
+  gitRepos: string[];
+  /** 指定的提交作者过滤串；空串表示读各仓库的 user.email。 */
+  gitAuthor: string;
   /** git 证据最多列出的提交条数。 */
   gitMaxCommits: number;
   /** 是否附带 git 证据。 */
@@ -252,6 +280,8 @@ interface DailyOptions {
   includeDirectoryEvidence: boolean;
   /** 素材目录；空串表示未配置。 */
   directoryPath: string;
+  /** 多个素材目录（已去空、去重）；非空时优先于 directoryPath。 */
+  directoryPaths: string[];
   /** 当日判定方式：创建时间 / 修改时间。 */
   directoryMatch: 'created' | 'modified';
   /** 递归深度。 */
@@ -264,6 +294,12 @@ interface DailyOptions {
   directoryMaxImages: number;
   /** 每个文本文件最多摘录的字符数。 */
   directoryTextChars: number;
+  /** 是否纳入勾选的 DSH 会话。 */
+  includeSessionEvidence: boolean;
+  /** 勾选的会话 id。 */
+  sessionIds: string[];
+  /** 每个会话最多摘录多少字符。 */
+  sessionMaxChars: number;
   /** 大模型调用配置。 */
   llm: LlmOptions;
 }
@@ -719,6 +755,61 @@ export declare function enrichDirectoryImages(evidence: DirectoryEvidence, optio
  */
 export declare function renderDirectoryEvidence(evidence: DirectoryEvidence): string;
 //#endregion
+//#region src/session.d.ts
+/** 一条从会话里摘出来的消息。 */
+interface SessionEvidenceMessage {
+  role: 'user' | 'assistant';
+  /** 本地时间 HH:mm。 */
+  time: string;
+  text: string;
+}
+/** 一个会话的证据。 */
+interface SessionEvidence {
+  ok: boolean;
+  sessionId: string;
+  title: string | undefined;
+  cwd: string | undefined;
+  /** 目标日期当天命中的人/助手消息数（截断前）。 */
+  messageCount: number;
+  /** 实际摘出来的消息（按原顺序）。 */
+  messages: SessionEvidenceMessage[];
+  /** 是否因为字符预算丢了内容。 */
+  truncated: boolean;
+  /** 实际摘录的字符数。 */
+  totalChars: number;
+  /** 读取失败原因。 */
+  reason?: string;
+}
+/**
+ * 读取一批勾选会话的证据。
+ * @param persistence - `ctx.sessionPersistence`。
+ * @param options - 会话 id 列表、目标日期、每会话字符预算。
+ * @returns 每个会话一条证据（保持输入顺序）。
+ */
+export declare function collectSessionEvidence(persistence: unknown, options: {
+  sessionIds: readonly string[];
+  date: string;
+  maxChars: number;
+}): Promise<SessionEvidence[]>;
+/**
+ * 把会话证据渲染成给模型看的文本块。
+ * @param evidences - 会话证据列表。
+ * @param date - 目标日期。
+ * @returns 文本块；没有可用内容时也给出简短的计数说明。
+ */
+export declare function renderSessionEvidence(evidences: readonly SessionEvidence[], date: string): string;
+/**
+ * 把会话证据变成可直接塞进 `daily_report` 取证回执的文本块。
+ * @param persistence - `ctx.sessionPersistence`（可为 undefined）。
+ * @param options - 勾选的会话、目标日期、每会话预算。
+ * @returns 以两个换行开头的文本块；没有勾选会话时返回空串。
+ */
+export declare function sessionBlockText(persistence: unknown, options: {
+  sessionIds: readonly string[];
+  date: string;
+  maxChars: number;
+}): Promise<string>;
+//#endregion
 //#region src/index.d.ts
 /** Loader 条目的显示名。 */
 export declare const name = "yxl-dsh-daily-report";
@@ -756,6 +847,17 @@ export declare function gitBlock(options: DailyOptions, date: string): string;
  * @returns 以两个换行开头的文本块；未启用时返回空串。
  */
 export declare function directoryBlock(options: DailyOptions, date: string): Promise<string>;
+/**
+ * 采集「DSH 会话」证据文本块。
+ *
+ * 会话数据来自 host 的 `ctx.sessionPersistence`（只读句柄）；没有勾选会话或
+ * 服务不可用时只给出提示，不让工具报错。
+ * @param ctx - 插件上下文（用于可选读取 sessionPersistence）。
+ * @param options - 当前生效配置。
+ * @param date - 目标日期。
+ * @returns 以两个换行开头的文本块；未启用时返回空串。
+ */
+export declare function sessionBlock(ctx: Context, options: DailyOptions, date: string): Promise<string>;
 /**
  * 生成注册进系统提示的「日报口径」。
  *
@@ -837,5 +939,5 @@ export declare function renderReceipt(outcome: {
  */
 export declare function apply(ctx: Context, config: DailyConfigInput | undefined): void;
 //#endregion
-export { type DailyLint, type DailyOptions, type DateParts, type DirectoryEvidence, type DirectoryItem, type DirectoryScanOptions, type PluginConfig, type ReportOutline, type ReportSection, type WriteOutcome, nextWorkdayOf as nextWorkday };
+export { type DailyLint, type DailyOptions, type DateParts, type DirectoryEvidence, type DirectoryItem, type DirectoryScanOptions, type PluginConfig, type ReportOutline, type ReportSection, type SessionEvidence, type SessionEvidenceMessage, type WriteOutcome, nextWorkdayOf as nextWorkday };
 //# sourceMappingURL=index.d.ts.map

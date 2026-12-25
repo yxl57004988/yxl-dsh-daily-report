@@ -537,6 +537,7 @@ function fakeContext(): { ctx: Context; registered: RegisteredTool[] } {
     tools: { register: (tool: RegisteredTool) => { registered.push(tool) } },
     systemPrompt: { section: () => () => {} },
     on: () => () => {},
+    get: () => undefined,
     effect: () => () => {},
   }
   return { ctx: fake as unknown as Context, registered }

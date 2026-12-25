@@ -75,6 +75,10 @@ export const Config = z.object({
    * 而日报明确禁止分支名/文件路径这类技术细节。
    */
   gitRepo: z.string().default('').volatile(),
+  /** 多个 git 仓库目录（可多选）；非空优先于旧的单值 gitRepo。 */
+  gitRepos: z.array(z.string()).default([]).volatile(),
+  /** 指定提交作者（git --author 的值，邮箱或姓名）；留空则读各仓库的 user.email。 */
+  gitAuthor: z.string().default('').volatile(),
   /** 最多列出多少条提交（超过只给最近的，并标记 truncated）。 */
   gitMaxCommits: z.number().default(40).volatile(),
   /** 是否附带 git 证据（关掉就退化成纯手工/纯会话归纳）。 */
@@ -95,6 +99,8 @@ export const Config = z.object({
   includeDirectoryEvidence: z.boolean().default(false).volatile(),
   /** 素材目录路径；其下递归查找当日命中 `directoryMatch` 的文件与文件夹。 */
   directoryPath: z.string().default('').volatile(),
+  /** 多个素材目录（可多选）；非空优先于旧的单值 directoryPath。 */
+  directoryPaths: z.array(z.string()).default([]).volatile(),
   /** 当日判定方式：`created` 按创建时间（Windows birthtime），`modified` 按修改时间。 */
   directoryMatch: z.union(['created', 'modified'] as const).default('created').volatile(),
   /** 素材目录递归深度（1 = 只看这一层）。 */
@@ -107,6 +113,12 @@ export const Config = z.object({
   directoryMaxImages: z.number().default(6).volatile(),
   /** 每个文本文件最多摘录多少字符。 */
   directoryTextChars: z.number().default(800).volatile(),
+  /** 是否把勾选的 DSH 会话内容也算作参考来源。 */
+  includeSessionEvidence: z.boolean().default(false).volatile(),
+  /** 勾选的会话 id（设置页的会话勾选列表写入）。 */
+  sessionIds: z.array(z.string()).default([]).volatile(),
+  /** 每个会话最多摘录多少字符。 */
+  sessionMaxChars: z.number().default(3000).volatile(),
   /**
    * 大模型调用配置（草稿生成用）。
    *
@@ -154,6 +166,10 @@ export interface DailyOptions {
   inlinePendingItems: boolean
   /** git 证据的仓库目录；空串表示按 reportRoot 反推。 */
   gitRepo: string
+  /** 多个 git 仓库目录（已去空、去重）；空数组表示回落到 gitRepo / reportRoot 反推。 */
+  gitRepos: string[]
+  /** 指定的提交作者过滤串；空串表示读各仓库的 user.email。 */
+  gitAuthor: string
   /** git 证据最多列出的提交条数。 */
   gitMaxCommits: number
   /** 是否附带 git 证据。 */
@@ -166,6 +182,8 @@ export interface DailyOptions {
   includeDirectoryEvidence: boolean
   /** 素材目录；空串表示未配置。 */
   directoryPath: string
+  /** 多个素材目录（已去空、去重）；非空时优先于 directoryPath。 */
+  directoryPaths: string[]
   /** 当日判定方式：创建时间 / 修改时间。 */
   directoryMatch: 'created' | 'modified'
   /** 递归深度。 */
@@ -178,6 +196,12 @@ export interface DailyOptions {
   directoryMaxImages: number
   /** 每个文本文件最多摘录的字符数。 */
   directoryTextChars: number
+  /** 是否纳入勾选的 DSH 会话。 */
+  includeSessionEvidence: boolean
+  /** 勾选的会话 id。 */
+  sessionIds: string[]
+  /** 每个会话最多摘录多少字符。 */
+  sessionMaxChars: number
   /** 大模型调用配置。 */
   llm: LlmOptions
 }
@@ -192,17 +216,23 @@ export interface FileConfig {
   reportRoot?: string
   itemSoftChars?: number
   gitRepo?: string
+  gitRepos?: string[]
+  gitAuthor?: string
   gitMaxCommits?: number
   draftOnOpen?: boolean
   includeGitEvidence?: boolean
   includeDirectoryEvidence?: boolean
   directoryPath?: string
+  directoryPaths?: string[]
   directoryMatch?: 'created' | 'modified'
   directoryMaxDepth?: number
   directoryMaxFiles?: number
   directoryReadImages?: boolean
   directoryMaxImages?: number
   directoryTextChars?: number
+  includeSessionEvidence?: boolean
+  sessionIds?: string[]
+  sessionMaxChars?: number
   llm?: Partial<LlmOptions>
 }
 
@@ -292,6 +322,24 @@ function positiveInt(value: unknown, fallback: number): number {
 }
 
 /**
+ * 把配置里的字符串数组收敛成去空、去重、trim 过的列表。
+ * 非数组（旧配置里少写/写错）一律当空数组处理。
+ */
+export function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (trimmed.length === 0 || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  return out
+}
+
+/**
  * 把部署配置解析成执行期配置。
  *
  * ⚠️ 这个兜底必须手写：DSH 不折 schema 默认值（见文件头），所以"没配置"时
@@ -313,6 +361,10 @@ export function resolveDailyConfig(config: DailyConfigInput | undefined): DailyO
 
   const rawGitRepo = readConfigValue<unknown>(config?.gitRepo) ?? file.gitRepo
   const gitRepo = typeof rawGitRepo === 'string' ? rawGitRepo.trim() : ''
+  const rawGitAuthor = readConfigValue<unknown>(config?.gitAuthor) ?? file.gitAuthor
+  const gitAuthor = typeof rawGitAuthor === 'string' ? rawGitAuthor.trim() : ''
+  let gitRepos = stringList(readConfigValue<unknown>(config?.gitRepos) ?? file.gitRepos)
+  if (gitRepos.length === 0 && gitRepo.length > 0) gitRepos = [gitRepo]
 
   const rawGitMax = readConfigValue<unknown>(config?.gitMaxCommits) ?? file.gitMaxCommits
   const gitMaxCommits = typeof rawGitMax === 'number' && Number.isFinite(rawGitMax) && rawGitMax >= 1
@@ -333,6 +385,8 @@ export function resolveDailyConfig(config: DailyConfigInput | undefined): DailyO
 
   const rawDirectoryPath = readConfigValue<unknown>(config?.directoryPath) ?? file.directoryPath
   const directoryPath = typeof rawDirectoryPath === 'string' ? rawDirectoryPath.trim() : ''
+  let directoryPaths = stringList(readConfigValue<unknown>(config?.directoryPaths) ?? file.directoryPaths)
+  if (directoryPaths.length === 0 && directoryPath.length > 0) directoryPaths = [directoryPath]
 
   const rawDirectoryMatch = readConfigValue<unknown>(config?.directoryMatch) ?? file.directoryMatch
   const directoryMatch: 'created' | 'modified' = rawDirectoryMatch === 'modified' ? 'modified' : 'created'
@@ -359,23 +413,39 @@ export function resolveDailyConfig(config: DailyConfigInput | undefined): DailyO
     800,
   )
 
+  const configSessionEvidence = readConfigValue<unknown>(config?.includeSessionEvidence)
+  const includeSessionEvidence = typeof configSessionEvidence === 'boolean'
+    ? configSessionEvidence
+    : (file.includeSessionEvidence ?? false)
+  const sessionIds = stringList(readConfigValue<unknown>(config?.sessionIds) ?? file.sessionIds)
+  const sessionMaxChars = positiveInt(
+    readConfigValue<unknown>(config?.sessionMaxChars) ?? file.sessionMaxChars,
+    3000,
+  )
+
   return {
     reportRoot: trimmedRoot.length > 0 ? trimmedRoot : DEFAULT_REPORT_ROOT,
     itemSoftChars,
     inlinePendingItems: readConfigValue<boolean>(config?.inlinePendingItems) !== false,
     gitRepo,
+    gitRepos,
+    gitAuthor,
     gitMaxCommits,
     includeGitEvidence,
     includePromptGuidance: readConfigValue<boolean>(config?.includePromptGuidance) !== false,
     draftOnOpen: rawDraft !== false,
     includeDirectoryEvidence,
     directoryPath,
+    directoryPaths,
     directoryMatch,
     directoryMaxDepth,
     directoryMaxFiles,
     directoryReadImages,
     directoryMaxImages,
     directoryTextChars,
+    includeSessionEvidence,
+    sessionIds,
+    sessionMaxChars,
     llm: resolveLlmConfig(config),
   }
 }
@@ -391,33 +461,46 @@ export function resolveDailyConfig(config: DailyConfigInput | undefined): DailyO
 export interface SharedSettings {
   reportRoot: string
   gitRepo: string
+  gitRepos: string[]
+  gitAuthor: string
   gitMaxCommits: number
   includeGitEvidence: boolean
   includeDirectoryEvidence: boolean
   directoryPath: string
+  directoryPaths: string[]
   directoryMatch: 'created' | 'modified'
   directoryMaxDepth: number
   directoryMaxFiles: number
   directoryReadImages: boolean
   directoryMaxImages: number
   directoryTextChars: number
+  includeSessionEvidence: boolean
+  sessionIds: string[]
+  sessionMaxChars: number
 }
 
 /** 从生效配置里取出要镜像给 CLI 的字段。 */
 export function sharedSettings(options: DailyOptions): SharedSettings {
   return {
     reportRoot: options.reportRoot,
-    gitRepo: options.gitRepo,
+    // 旧单值字段继续镜像成数组的第一个，旧脚本/旧版 CLI 也还能读。
+    gitRepo: options.gitRepos[0] ?? options.gitRepo,
+    gitRepos: options.gitRepos,
+    gitAuthor: options.gitAuthor,
     gitMaxCommits: options.gitMaxCommits,
     includeGitEvidence: options.includeGitEvidence,
     includeDirectoryEvidence: options.includeDirectoryEvidence,
-    directoryPath: options.directoryPath,
+    directoryPath: options.directoryPaths[0] ?? options.directoryPath,
+    directoryPaths: options.directoryPaths,
     directoryMatch: options.directoryMatch,
     directoryMaxDepth: options.directoryMaxDepth,
     directoryMaxFiles: options.directoryMaxFiles,
     directoryReadImages: options.directoryReadImages,
     directoryMaxImages: options.directoryMaxImages,
     directoryTextChars: options.directoryTextChars,
+    includeSessionEvidence: options.includeSessionEvidence,
+    sessionIds: options.sessionIds,
+    sessionMaxChars: options.sessionMaxChars,
   }
 }
 

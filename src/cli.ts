@@ -21,12 +21,14 @@
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { DEFAULT_REPORT_ROOT, resolveDailyConfig } from './config.js'
-import { collectDirectoryEvidence, renderDirectoryEvidence } from './directory.js'
+import type { DailyOptions } from './config.js'
+import { collectDirectoryEvidenceList, renderDirectoryEvidence } from './directory.js'
 import {
+  collectGitEvidences,
   dateParts,
   draftDailyReport,
   ensureTitle,
-  gitEvidence,
+  gitReposOf,
   lastSection,
   lintDailyContent,
   normalizeContent,
@@ -34,7 +36,7 @@ import {
   pendingItems,
   previousWorkdayOf,
   readReportTail,
-  renderGitEvidence,
+  renderGitEvidences,
   reportOutline,
   reportPaths,
   softWarnings,
@@ -235,6 +237,40 @@ function emit(payload: unknown, out: string | undefined): void {
 }
 
 /**
+ * CLI 侧的 git 证据文本：用设置（经本地镜像的 daily-report.config.json）里的
+ * 多仓库与作者，允许 `--git-repo` / `--git-max` / `--no-git` 临时覆盖。
+ * @param root - 日报根目录。
+ * @param options - 生效配置。
+ * @param date - 目标日期。
+ * @param args - 命令行参数。
+ * @returns 多个仓库的 git 证据文本（已拼接）；未启用或无内容时为空串。
+ */
+function cliGitText(root: string, options: DailyOptions, date: string, args: CliArgs): string {
+  if (args.noGit || !options.includeGitEvidence) return ''
+  const override = args.gitRepo?.trim()
+  const repos = override !== undefined && override.length > 0 ? [override] : gitReposOf(options)
+  const evidences = collectGitEvidences(root, date, {
+    repos,
+    author: options.gitAuthor.length > 0 ? options.gitAuthor : undefined,
+    maxCommits: args.gitMax ?? options.gitMaxCommits,
+    timeoutMs: 15_000,
+  })
+  return renderGitEvidences(evidences)
+}
+
+/**
+ * CLI 侧的目录素材文本（支持多个目录）。
+ * @param options - 生效配置。
+ * @param date - 目标日期。
+ * @returns 拼接后的目录证据文本；未启用时为空串。
+ */
+async function cliDirectoryText(options: DailyOptions, date: string): Promise<string> {
+  if (!options.includeDirectoryEvidence) return ''
+  const evidences = await collectDirectoryEvidenceList(options, date)
+  return evidences.map(renderDirectoryEvidence).join('\n\n')
+}
+
+/**
  * 写入子命令。
  * @param args - 已解析的参数。
  * @param root - 生效根目录。
@@ -291,22 +327,17 @@ function runWrite(args: CliArgs, root: string): number {
 async function runDraft(args: CliArgs, root: string): Promise<number> {
   const workDate = resolveDate(args.date)
   const options = resolveDailyConfig({ reportRoot: root })
-  const outline = reportOutline(root, workDate, {
-    git: args.noGit
-      ? undefined
-      : { repo: args.gitRepo, maxCommits: args.gitMax, timeoutMs: 15_000 },
-  })
+  const outline = reportOutline(root, workDate)
+  const gitText = cliGitText(root, options, outline.date, args)
   // 素材目录来源：与设置页的开关一致（host 会把 volatile 值镜像进本地 JSON）。
-  const directoryText = options.includeDirectoryEvidence
-    ? renderDirectoryEvidence(await collectDirectoryEvidence(options, outline.date))
-    : ''
+  const directoryText = await cliDirectoryText(options, outline.date)
 
   const result = await draftDailyReport(options, {
     date: outline.date,
     previousWorkday: previousWorkdayOf(outline.date),
     ownItems: outline.draftItems,
-    gitText: outline.git === undefined ? '' : renderGitEvidence(outline.git),
-    repo: outline.git?.repo ?? root,
+    gitText,
+    repo: gitReposOf(options).join('、'),
     ...(directoryText.length > 0 ? { directoryText } : {}),
   })
 
@@ -369,15 +400,10 @@ async function main(): Promise<number> {
   switch (args.command) {
     case 'outline': {
       const options = resolveDailyConfig({ reportRoot: root })
-      const outline: ReportOutline = reportOutline(root, resolveDate(args.date), {
-        git: args.noGit
-          ? undefined
-          : { repo: args.gitRepo, maxCommits: args.gitMax, timeoutMs: 15_000 },
-      })
-      const directoryText = options.includeDirectoryEvidence
-        ? renderDirectoryEvidence(await collectDirectoryEvidence(options, outline.date))
-        : ''
-      emit({ ok: true, ...outline, gitText: outline.git?.text ?? '', directoryText }, args.out)
+      const outline: ReportOutline = reportOutline(root, resolveDate(args.date))
+      const directoryText = await cliDirectoryText(options, outline.date)
+      const gitText = cliGitText(root, options, outline.date, args)
+      emit({ ok: true, ...outline, gitText, directoryText }, args.out)
       return 0
     }
 

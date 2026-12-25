@@ -771,6 +771,57 @@ export function resolveGitAuthor(
 }
 
 /**
+ * 生效的 git 仓库列表：新数组优先，其次旧单值，最后按 reportRoot 反推。
+ * @param options - 含 gitRepos / gitRepo / reportRoot 的配置。
+ * @returns 仓库目录列表（去空、去重）；至少返回一个候选（可能不存在）。
+ */
+export function gitReposOf(options: {
+  reportRoot: string
+  gitRepos?: readonly string[] | undefined
+  gitRepo?: string | undefined
+}): string[] {
+  const list = (options.gitRepos ?? []).map((repo) => repo.trim()).filter((repo) => repo.length > 0)
+  if (list.length > 0) return [...new Set(list)]
+  const legacy = (options.gitRepo ?? '').trim()
+  if (legacy.length > 0) return [legacy]
+  return [resolveGitRepo(options.reportRoot)]
+}
+
+/** 多个仓库的 git 证据选项。 */
+export interface GitMultiOptions {
+  repos: readonly string[]
+  author?: string | undefined
+  maxCommits?: number | undefined
+  timeoutMs?: number | undefined
+}
+
+/**
+ * 对多个仓库分别取当天的 git 证据；一个仓库失败不影响其它仓库。
+ * @param reportRoot - 日报根目录（仅用于兜底反推，不在这里用）。
+ * @param date - 目标日期。
+ * @param options - 仓库列表与过滤参数。
+ * @returns 每个仓库一条证据（失败的仓库 ok:false）。
+ */
+export function collectGitEvidences(reportRoot: string, date: string, options: GitMultiOptions): GitEvidence[] {
+  const repos = options.repos.length > 0 ? [...options.repos] : [resolveGitRepo(reportRoot)]
+  return repos.map((repo) => gitEvidence(reportRoot, date, {
+    repo,
+    author: options.author,
+    maxCommits: options.maxCommits,
+    timeoutMs: options.timeoutMs,
+  }))
+}
+
+/**
+ * 把多个仓库的 git 证据文本拼成一段（空文本会被跳过）。
+ * @param evidences - {@link collectGitEvidences} 的结果。
+ * @returns 拼接后的文本。
+ */
+export function renderGitEvidences(evidences: readonly GitEvidence[]): string {
+  return evidences.map((evidence) => evidence.text).filter((text) => text.length > 0).join('\n\n')
+}
+
+/**
  * 把可能跨行的提交标题压成一行。
  *
  * 为什么需要：`%s` 在 PR 合并提交上会很长，`git log` 会把它**折行**输出，
@@ -888,6 +939,8 @@ export function draftPrompt(input: {
   repo: string
   /** 素材目录证据文本（`renderDirectoryEvidence` 的产物）；未启用时省略。 */
   directoryText?: string
+  /** DSH 会话证据文本（`renderSessionEvidence` 的产物）；未启用时省略。 */
+  sessionText?: string
 }): string {
   const carried = input.ownItems.length > 0
     ? input.ownItems.map((line) => `  ${line}`).join('\n')
@@ -919,6 +972,9 @@ export function draftPrompt(input: {
     input.gitText.length > 0 ? input.gitText : '（当天没有提交记录）',
     ...(input.directoryText !== undefined && input.directoryText.length > 0
       ? ['', '【今日素材目录（文本摘录 / 图片描述，仅作归纳依据）】', input.directoryText]
+      : []),
+    ...(input.sessionText !== undefined && input.sessionText.length > 0
+      ? ['', '【今日 DSH 会话（原文摘录，仅作归纳依据）】', input.sessionText]
       : []),
     '',
     '【输出格式】',
@@ -970,6 +1026,8 @@ export async function draftDailyReport(
     repo: string
     /** 素材目录证据文本；未启用时省略。 */
     directoryText?: string
+    /** DSH 会话证据文本；未启用时省略。 */
+    sessionText?: string
   },
 ): Promise<DraftResult> {
   const { llm } = options

@@ -66,6 +66,28 @@ window.__ModuleLoader__.load({
       invalidNumber: "「{field}」必须是大于等于 1 的整数",
       rootEmpty: "日报目录不能为空",
       sourceNote: "设置保存在 profile 的 cordis.patch.yml；插件会把生效值同步给独立 CLI。",
+      listEmpty: "还没有条目，点下面的按钮添加。",
+      add: "添加",
+      remove: "移除",
+      gitRepos: "Git 仓库（可多选）",
+      gitAuthor: "提交作者",
+      gitAuthorHint: "传给 git --author 的过滤串（邮箱或姓名）；留空读各仓库的 user.email。",
+      addRepo: "添加 Git 仓库",
+      directoryPaths: "素材目录（可多选）",
+      addDir: "添加素材目录",
+      sessionsTitle: "DSH 会话",
+      sessionsHint: "勾选 DSH 会话作为参考来源；按工作区分组，可切换日期补历史日报。",
+      sessionsEnable: "纳入会话素材",
+      sessionDate: "查看日期",
+      sessionDateHint: "列出该日期有更新的会话（按最后更新时间）。切到以前日期可勾选历史会话补日报。",
+      sessionShowAll: "显示全部日期（含更早的会话）",
+      sessionNone: "这个日期没有可选的会话；可以勾选「显示全部日期」。",
+      sessionCount: "已勾选 {n} 个会话",
+      sessionClear: "清空已选",
+      sessionMaxChars: "每个会话最多摘录字数",
+      sessionNote: "只取目标日期当天的用户 / 助手消息；别的日期消息不会参与。",
+      sessionUnavailable: "当前页面没有会话列表能力（缺少 useSessions / useWorkspaces）。",
+      sessionUntitled: "（无标题会话）",
     };
 
     const en = {
@@ -110,6 +132,28 @@ window.__ModuleLoader__.load({
       invalidNumber: "“{field}” must be an integer greater than or equal to 1",
       rootEmpty: "The report directory cannot be empty",
       sourceNote: "Settings persist in the profile cordis.patch.yml; the plugin mirrors them to the standalone CLI.",
+      listEmpty: "Nothing here yet; use the button below to add one.",
+      add: "Add",
+      remove: "Remove",
+      gitRepos: "Git repositories",
+      gitAuthor: "Commit author",
+      gitAuthorHint: "Passed to git --author (email or name); empty reads each repository's user.email.",
+      addRepo: "Add Git repository",
+      directoryPaths: "Source directories",
+      addDir: "Add source directory",
+      sessionsTitle: "DSH sessions",
+      sessionsHint: "Pick DSH sessions as evidence; grouped by workspace, switch dates to backfill older reports.",
+      sessionsEnable: "Include session evidence",
+      sessionDate: "View date",
+      sessionDateHint: "Lists sessions updated on this date. Pick an earlier date to select history for an old report.",
+      sessionShowAll: "Show all dates (including older sessions)",
+      sessionNone: "No selectable sessions on this date; try “Show all dates”.",
+      sessionCount: "{n} session(s) selected",
+      sessionClear: "Clear selection",
+      sessionMaxChars: "Chars per session",
+      sessionNote: "Only user / assistant messages from the target date are used.",
+      sessionUnavailable: "This page cannot read sessions (useSessions / useWorkspaces are missing).",
+      sessionUntitled: "(untitled session)",
     };
 
     const NS_CANDIDATES = [
@@ -167,22 +211,56 @@ window.__ModuleLoader__.load({
       return Number.isFinite(n) ? n : fallback;
     }
 
+    /** 配置里的字符串数组（只保留字符串，去空）。 */
+    function stringArray(value) {
+      if (!Array.isArray(value)) return [];
+      return value.filter((item) => typeof item === "string" && item.trim().length > 0);
+    }
+
+    /**
+     * 新数组优先；空数组时用旧单值做迁移（老的 gitRepo / directoryPath）。
+     * 这样升级前存的旧设置会出现在新列表里，保存时再写回新字段并清空旧单值。
+     */
+    function seededList(list, legacy) {
+      if (Array.isArray(list) && list.length > 0) return list;
+      return typeof legacy === "string" && legacy.trim().length > 0 ? [legacy] : [];
+    }
+
+    /** 毫秒时间戳 → 本地 yyyy-mm-dd；非法值返回空串。 */
+    function localDateString(value) {
+      const date = value instanceof Date ? value : new Date(value);
+      if (Number.isNaN(date.getTime())) return "";
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+    }
+
+    function shortDateTime(ms) {
+      const date = new Date(ms);
+      if (Number.isNaN(date.getTime())) return "";
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    }
+
     /** 把 host 的 schema-resolved value 收敛成表单草稿。 */
     function draftFromValue(value) {
       const v = value !== null && typeof value === "object" ? value : {};
       return {
         reportRoot: typeof v.reportRoot === "string" ? v.reportRoot : "",
         includeGitEvidence: v.includeGitEvidence !== false,
-        gitRepo: typeof v.gitRepo === "string" ? v.gitRepo : "",
+        gitRepos: seededList(stringArray(v.gitRepos), typeof v.gitRepo === "string" ? v.gitRepo : ""),
+        gitAuthor: typeof v.gitAuthor === "string" ? v.gitAuthor : "",
         gitMaxCommits: num(v.gitMaxCommits, 40),
         includeDirectoryEvidence: v.includeDirectoryEvidence === true,
-        directoryPath: typeof v.directoryPath === "string" ? v.directoryPath : "",
+        directoryPaths: seededList(stringArray(v.directoryPaths), typeof v.directoryPath === "string" ? v.directoryPath : ""),
         directoryMatch: v.directoryMatch === "modified" ? "modified" : "created",
         directoryMaxDepth: num(v.directoryMaxDepth, 3),
         directoryMaxFiles: num(v.directoryMaxFiles, 40),
         directoryReadImages: v.directoryReadImages !== false,
         directoryMaxImages: num(v.directoryMaxImages, 6),
         directoryTextChars: num(v.directoryTextChars, 800),
+        includeSessionEvidence: v.includeSessionEvidence === true,
+        sessionIds: stringArray(v.sessionIds),
+        sessionMaxChars: num(v.sessionMaxChars, 3000),
       };
     }
 
@@ -334,6 +412,10 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = React.useState(null);
       const [saving, setSaving] = React.useState(false);
       const seeded = React.useRef(undefined);
+      const [sessionDate, setSessionDate] = React.useState(() => localDateString(new Date()));
+      const [showAllSessions, setShowAllSessions] = React.useState(false);
+      const sessionsState = typeof props.useSessions === "function" ? props.useSessions((s) => s) : undefined;
+      const workspacesState = typeof props.useWorkspaces === "function" ? props.useWorkspaces((s) => s) : undefined;
 
       React.useEffect(() => {
         if (state.status !== "ready" || state.value === undefined) return;
@@ -361,7 +443,22 @@ window.__ModuleLoader__.load({
       const readonly = state.writable !== true;
       const update = (patch) => setDraft((prev) => ({ ...prev, ...patch }));
 
-      const pickInto = async (field) => {
+      const listSet = (field, index, value) => setDraft((prev) => ({
+        ...prev,
+        [field]: prev[field].map((item, i) => (i === index ? value : item)),
+      }));
+      const listAdd = (field) => setDraft((prev) => ({ ...prev, [field]: [...prev[field], ""] }));
+      const listRemove = (field, index) => setDraft((prev) => ({
+        ...prev,
+        [field]: prev[field].filter((_, i) => i !== index),
+      }));
+      const toggleSession = (id, checked) => setDraft((prev) => {
+        const current = new Set(prev.sessionIds);
+        if (checked) current.add(id); else current.delete(id);
+        return { ...prev, sessionIds: [...current] };
+      });
+
+      const pickThen = async (apply) => {
         if (typeof props.pickDirectory !== "function") {
           setNotice({ kind: "error", text: t("chooseUnavailable") });
           return;
@@ -369,19 +466,79 @@ window.__ModuleLoader__.load({
         try {
           const picked = await props.pickDirectory();
           if (typeof picked === "string" && picked.trim().length > 0) {
-            update({ [field]: picked });
+            apply(picked);
           }
         } catch (error) {
           setNotice({ kind: "error", text: t("pickFailed", { message: error instanceof Error ? error.message : String(error) }) });
         }
       };
 
-      const pickButton = (field) => h("button", {
+      const pickButton = (apply) => h("button", {
         type: "button",
         className: "dr-btn",
         disabled: readonly || saving,
-        onClick: () => { void pickInto(field); },
+        onClick: () => { void pickThen(apply); },
       }, t("choose"));
+
+      const listEditor = (field, placeholder, addLabel) => h("div", { className: "dr-list" },
+        draft[field].length === 0
+          ? h("p", { className: "dr-hint" }, t("listEmpty"))
+          : null,
+        draft[field].map((value, index) => h("div", { className: "dr-row", key: `${field}-${index}` },
+          h(TextInput, {
+            value,
+            placeholder,
+            disabled: readonly || saving,
+            onChange: (next) => listSet(field, index, next),
+          }),
+          pickButton((picked) => listSet(field, index, picked)),
+          h("button", {
+            type: "button",
+            className: "dr-btn",
+            disabled: readonly || saving,
+            onClick: () => listRemove(field, index),
+          }, t("remove")),
+        )),
+        h("button", {
+          type: "button",
+          className: "dr-btn",
+          disabled: readonly || saving,
+          onClick: () => listAdd(field),
+        }, addLabel),
+      );
+
+      const sessionBy = sessionsState && sessionsState.byId ? sessionsState.byId : {};
+      const workspaceList = workspacesState && Array.isArray(workspacesState.items) ? workspacesState.items : [];
+      const sessionGroups = [];
+      for (const workspace of workspaceList) {
+        const ids = Array.isArray(workspace.sessionIds) ? workspace.sessionIds : [];
+        const rows = [];
+        for (const id of ids) {
+          const summary = sessionBy[id];
+          if (!summary || summary.blank === true) continue;
+          if (summary.origin === "subagent") continue;
+          const stamp = typeof summary.updatedAt === "number" ? localDateString(summary.updatedAt) : "";
+          if (!showAllSessions && stamp !== sessionDate) continue;
+          const hints = summary.projections && summary.projections.values ? summary.projections.values : undefined;
+          const cached = sessionsState && sessionsState.projectionsBySession
+            ? sessionsState.projectionsBySession[id]
+            : undefined;
+          const cachedValues = cached && cached.values ? cached.values : undefined;
+          const title = (hints && typeof hints.title === "string" && hints.title)
+            || (cachedValues && typeof cachedValues.title === "string" && cachedValues.title)
+            || t("sessionUntitled");
+          rows.push({ id, title, updatedAt: summary.updatedAt });
+        }
+        rows.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        if (rows.length > 0) {
+          sessionGroups.push({
+            key: workspace.workspaceId,
+            title: workspace.title || workspace.workspaceId,
+            rows: rows.slice(0, 30),
+          });
+        }
+      }
+      const sessionListAvailable = sessionsState !== undefined && workspacesState !== undefined;
 
       const save = async () => {
         const root = draft.reportRoot.trim();
@@ -395,6 +552,7 @@ window.__ModuleLoader__.load({
           ["directoryMaxImages", draft.directoryMaxImages],
           ["directoryTextChars", draft.directoryTextChars],
           ["gitMaxCommits", draft.gitMaxCommits],
+          ["sessionMaxChars", draft.sessionMaxChars],
         ];
         for (const [key, value] of numeric) {
           if (!Number.isFinite(value) || value < 1 || Math.floor(value) !== value) {
@@ -408,16 +566,22 @@ window.__ModuleLoader__.load({
           await props.save({
             reportRoot: root,
             includeGitEvidence: draft.includeGitEvidence === true,
-            gitRepo: draft.gitRepo.trim(),
+            gitRepos: draft.gitRepos.map((value) => value.trim()).filter((value) => value.length > 0),
+            gitRepo: "",
+            gitAuthor: draft.gitAuthor.trim(),
             gitMaxCommits: Math.floor(draft.gitMaxCommits),
             includeDirectoryEvidence: draft.includeDirectoryEvidence === true,
-            directoryPath: draft.directoryPath.trim(),
+            directoryPaths: draft.directoryPaths.map((value) => value.trim()).filter((value) => value.length > 0),
+            directoryPath: "",
             directoryMatch: draft.directoryMatch === "modified" ? "modified" : "created",
             directoryMaxDepth: Math.floor(draft.directoryMaxDepth),
             directoryMaxFiles: Math.floor(draft.directoryMaxFiles),
             directoryReadImages: draft.directoryReadImages === true,
             directoryMaxImages: Math.floor(draft.directoryMaxImages),
             directoryTextChars: Math.floor(draft.directoryTextChars),
+            includeSessionEvidence: draft.includeSessionEvidence === true,
+            sessionIds: draft.sessionIds.slice(),
+            sessionMaxChars: Math.floor(draft.sessionMaxChars),
           });
           setBaseline(JSON.stringify(draft));
           setNotice({ kind: "ok", text: t("saved") });
@@ -473,16 +637,16 @@ window.__ModuleLoader__.load({
             }),
             h("p", { className: "dr-hint dr-indent" }, t("gitHint")),
             draft.includeGitEvidence ? h("div", { className: "dr-sub" },
-              h(Field, { label: t("gitRepo"), hint: t("gitRepoHint") },
-                h("div", { className: "dr-row" },
-                  h(TextInput, {
-                    value: draft.gitRepo,
-                    placeholder: t("inputPlaceholder"),
-                    disabled: readonly || saving,
-                    onChange: (value) => update({ gitRepo: value }),
-                  }),
-                  pickButton("gitRepo"),
-                ),
+              h(Field, { label: t("gitRepos"), hint: t("gitRepoHint") },
+                listEditor("gitRepos", t("inputPlaceholder"), t("addRepo")),
+              ),
+              h(Field, { label: t("gitAuthor"), hint: t("gitAuthorHint") },
+                h(TextInput, {
+                  value: draft.gitAuthor,
+                  placeholder: "57004988@qq.com",
+                  disabled: readonly || saving,
+                  onChange: (value) => update({ gitAuthor: value }),
+                }),
               ),
               h(Field, { label: t("gitMaxCommits") },
                 h(NumberInput, {
@@ -503,16 +667,8 @@ window.__ModuleLoader__.load({
             }),
             h("p", { className: "dr-hint dr-indent" }, t("dirHint")),
             draft.includeDirectoryEvidence ? h("div", { className: "dr-sub" },
-              h(Field, { label: t("dirPath"), hint: t("dirPathHint") },
-                h("div", { className: "dr-row" },
-                  h(TextInput, {
-                    value: draft.directoryPath,
-                    placeholder: t("inputPlaceholder"),
-                    disabled: readonly || saving,
-                    onChange: (value) => update({ directoryPath: value }),
-                  }),
-                  pickButton("directoryPath"),
-                ),
+              h(Field, { label: t("directoryPaths"), hint: t("dirPathHint") },
+                listEditor("directoryPaths", t("inputPlaceholder"), t("addDir")),
               ),
               h(Field, { label: t("dirMatch") },
                 h("select", {
@@ -564,6 +720,76 @@ window.__ModuleLoader__.load({
                 }),
                 h("p", { className: "dr-hint dr-indent" }, t("readImagesHint")),
               ),
+            ) : null,
+          ),
+        ),
+
+        h("section", { className: "dr-card" },
+          h("h3", { className: "dr-card-title" }, t("sessionsTitle")),
+          h("p", { className: "dr-hint" }, t("sessionsHint")),
+          h("div", { className: "dr-source" },
+            h(Checkbox, {
+              checked: draft.includeSessionEvidence,
+              disabled: readonly || saving,
+              label: t("sessionsEnable"),
+              onChange: (checked) => update({ includeSessionEvidence: checked }),
+            }),
+            h("p", { className: "dr-hint dr-indent" }, t("sessionNote")),
+            draft.includeSessionEvidence ? h("div", { className: "dr-sub" },
+              !sessionListAvailable
+                ? h("p", { className: "dr-hint" }, t("sessionUnavailable"))
+                : h("div", { className: "dr-session-tools" },
+                    h(Field, { label: t("sessionDate"), hint: t("sessionDateHint") },
+                      h("input", {
+                        type: "date",
+                        className: "dr-input dr-date",
+                        value: sessionDate,
+                        disabled: readonly || saving,
+                        onChange: (event) => setSessionDate(event.target.value),
+                      }),
+                    ),
+                    h(Checkbox, {
+                      checked: showAllSessions,
+                      disabled: readonly || saving,
+                      label: t("sessionShowAll"),
+                      onChange: setShowAllSessions,
+                    }),
+                  ),
+              draft.includeSessionEvidence && sessionListAvailable
+                ? (sessionGroups.length > 0
+                    ? sessionGroups.map((group) => h("div", { key: group.key, className: "dr-session-group" },
+                        h("div", { className: "dr-session-ws" }, group.title),
+                        group.rows.map((row) => h("label", { key: row.id, className: "dr-check dr-session-row" },
+                          h("input", {
+                            type: "checkbox",
+                            checked: draft.sessionIds.includes(row.id),
+                            disabled: readonly || saving,
+                            onChange: (event) => toggleSession(row.id, event.target.checked),
+                          }),
+                          h("span", { className: "dr-session-title" }, row.title),
+                          h("span", { className: "dr-hint dr-session-date" }, shortDateTime(row.updatedAt)),
+                        )),
+                      ))
+                    : h("p", { className: "dr-hint" }, t("sessionNone")))
+                : null,
+              draft.includeSessionEvidence && sessionListAvailable
+                ? h("div", { className: "dr-session-actions" },
+                    h("span", { className: "dr-hint" }, t("sessionCount", { n: draft.sessionIds.length })),
+                    h("button", {
+                      type: "button",
+                      className: "dr-btn",
+                      disabled: readonly || saving || draft.sessionIds.length === 0,
+                      onClick: () => update({ sessionIds: [] }),
+                    }, t("sessionClear")),
+                  )
+                : null,
+              draft.includeSessionEvidence ? h(Field, { label: t("sessionMaxChars") },
+                h(NumberInput, {
+                  value: draft.sessionMaxChars,
+                  disabled: readonly || saving,
+                  onChange: (value) => update({ sessionMaxChars: value }),
+                }),
+              ) : null,
             ) : null,
           ),
         ),
@@ -627,6 +853,16 @@ window.__ModuleLoader__.load({
 .dr-source-note{max-width:56ch}
 .dr-error{margin:0;color:var(--dsw-alias-state-error-primary,#ff6b6b);font-size:12px;white-space:pre-wrap}
 .dr-ok{margin:0;color:var(--dsw-alias-state-success-primary,#4ade80);font-size:12px}
+.dr-list{display:flex;flex-direction:column;gap:8px}
+.dr-list .dr-row{align-items:center}
+.dr-session-tools{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.dr-date{max-width:190px}
+.dr-session-group{border-top:1px dashed var(--dsw-alias-border-l2,#ffffff1f);padding-top:8px;display:flex;flex-direction:column;gap:4px}
+.dr-session-ws{font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary,#cbd0d8)}
+.dr-session-row{align-items:flex-start;gap:8px;cursor:pointer}
+.dr-session-title{flex:1;min-width:0;overflow-wrap:anywhere}
+.dr-session-date{white-space:nowrap;font-size:11px}
+.dr-session-actions{display:flex;align-items:center;justify-content:space-between;gap:10px}
 `;
       document.head.appendChild(style);
       return () => { style.remove(); };

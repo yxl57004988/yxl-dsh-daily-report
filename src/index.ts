@@ -24,11 +24,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { Config, mirrorSharedSettings, resolveDailyConfig, type DailyConfigInput, type DailyOptions, type PluginConfig } from './config.js'
-import { collectDirectoryEvidence, renderDirectoryEvidence } from './directory.js'
+import { collectDirectoryEvidenceList, directoryDirList, renderDirectoryEvidence } from './directory.js'
+import { sessionBlockText } from './session.js'
 import {
   DATE_RE,
+  collectGitEvidences,
   ensureTitle,
-  gitEvidence,
+  gitReposOf,
   lastSection,
   latestReportBefore,
   lintDailyContent,
@@ -40,11 +42,11 @@ import {
   readReportTail,
   reportOutline,
   reportPaths,
+  renderGitEvidences,
   softWarnings,
   today,
   writeReport,
   type DailyLint,
-  type GitEvidence,
 } from './daily.js'
 
 /** Loader 条目的显示名。 */
@@ -92,6 +94,8 @@ export { DEFAULT_REPORT_ROOT, resolveDailyConfig } from './config.js'
 export type { DailyOptions } from './config.js'
 export { enrichDirectoryImages, renderDirectoryEvidence, scanDirectory } from './directory.js'
 export type { DirectoryEvidence, DirectoryItem, DirectoryScanOptions } from './directory.js'
+export { collectSessionEvidence, renderSessionEvidence, sessionBlockText } from './session.js'
+export type { SessionEvidence, SessionEvidenceMessage } from './session.js'
 
 /** 返回值里最多列出的承继条目数，防止旧日报很长时把上下文灌满。 */
 const MAX_PENDING_LINES = 15
@@ -120,11 +124,13 @@ export const DAILY_REPORT_SECTION_ORDER = 9_500
  * @returns 文本块；未启用、非 git 仓库或当天无提交时返回空串。
  */
 export function gitBlock(options: DailyOptions, date: string): string {
-  const evidence: GitEvidence = gitEvidence(options.reportRoot, date, {
-    repo: options.gitRepo,
+  const evidences = collectGitEvidences(options.reportRoot, date, {
+    repos: gitReposOf(options),
+    author: options.gitAuthor.length > 0 ? options.gitAuthor : undefined,
     maxCommits: options.gitMaxCommits,
   })
-  return evidence.text.length > 0 ? `\n\n${evidence.text}` : ''
+  const text = renderGitEvidences(evidences)
+  return text.length > 0 ? `\n\n${text}` : ''
 }
 
 /**
@@ -138,11 +144,37 @@ export function gitBlock(options: DailyOptions, date: string): string {
  */
 export async function directoryBlock(options: DailyOptions, date: string): Promise<string> {
   if (!options.includeDirectoryEvidence) return ''
-  const evidence = await collectDirectoryEvidence(options, date)
-  if (!evidence.ok) {
-    return `\n\n📁 目录素材：不可用 —— ${evidence.error ?? '未知原因'}（到 设置 → 日报 里检查素材目录）`
+  const dirs = directoryDirList(options)
+  if (dirs.length === 0) {
+    return '\n\n📁 目录素材：不可用 —— 未配置素材目录（到 设置 → 日报 里添加素材目录）'
   }
-  return `\n\n${renderDirectoryEvidence(evidence)}`
+  const evidences = await collectDirectoryEvidenceList(options, date)
+  if (evidences.length === 0) return ''
+  return `\n\n${evidences.map(renderDirectoryEvidence).join('\n\n')}`
+}
+
+/**
+ * 采集「DSH 会话」证据文本块。
+ *
+ * 会话数据来自 host 的 `ctx.sessionPersistence`（只读句柄）；没有勾选会话或
+ * 服务不可用时只给出提示，不让工具报错。
+ * @param ctx - 插件上下文（用于可选读取 sessionPersistence）。
+ * @param options - 当前生效配置。
+ * @param date - 目标日期。
+ * @returns 以两个换行开头的文本块；未启用时返回空串。
+ */
+export async function sessionBlock(ctx: Context, options: DailyOptions, date: string): Promise<string> {
+  if (!options.includeSessionEvidence) return ''
+  if (options.sessionIds.length === 0) {
+    return '\n\n💬 会话素材：已启用但还没有勾选会话（到 设置 → 日报 里勾选）'
+  }
+  const getter = (ctx as unknown as { get?: (name: string) => unknown }).get
+  const service = typeof getter === 'function' ? getter.call(ctx, 'sessionPersistence') : undefined
+  return await sessionBlockText(service, {
+    sessionIds: options.sessionIds,
+    date,
+    maxChars: options.sessionMaxChars,
+  })
 }
 
 /**
@@ -182,7 +214,10 @@ export function guidanceText(options: DailyOptions, now: Date = new Date()): str
     '   - 当天 git 提交（时间、标题、改动集中在哪些模块）。',
     '   不要自己拼 `git log` 命令，回执里的已经按日期过滤、按作者归纳好。',
     ...(options.includeDirectoryEvidence
-      ? [`   - 目录素材：已启用（${options.directoryPath || '未选择目录'}），回执里带当日新建/修改的文本摘录与图片描述。`]
+      ? [`   - 目录素材：已启用（${directoryDirList(options).join('、') || '未选择目录'}），回执里带当日新建/修改的文本摘录与图片描述。`]
+      : []),
+    ...(options.includeSessionEvidence
+      ? [`   - 会话素材：已启用（勾选了 ${options.sessionIds.length} 个 DSH 会话，按目标日期的消息时间筛选）。`]
       : []),
     '2. 把证据归纳成条目：**模块 + 做了什么 + 结果 + <进度% 备注>**。',
     '   参考本机在用的写法：`1.【模块】-【事项】-【进度%，备注】`。',
@@ -368,6 +403,7 @@ export function apply(ctx: Context, config: DailyConfigInput | undefined): void 
       '写入每日日报到 {reportRoot}/{yyyy-mm}/{yyyy-mm-dd}-日报.txt。' +
       '【两种用法】（A）**不传 content**：只取证不写盘，回执带回上一份日报的未完成条目（须承继）' +
       '与当天 git 提交（含改动集中的模块）——先取证再落笔，不要让模型自己拼 git 命令；' +
+      '参考来源可在 设置 → 日报 里勾选：Git（可多仓库 / 指定作者）、目录素材（可多目录）、DSH 会话（多工作区勾选，支持历史日期）；' +
       '（B）传 content：校验后写入。' +
       '【另有机器出稿】需要不经对话直接出稿时，跑 `node lib/cli.js draft`（取证件 + 调大模型归纳，' +
       '加 --save 直接落盘）；定时弹窗打开时也会自动生成一次并预填，人工改完确认。' +
@@ -429,7 +465,8 @@ export function apply(ctx: Context, config: DailyConfigInput | undefined): void 
       // 无正文 = 纯取证，**不写任何文件**。这是注册进系统提示里"先取证"那一步的入口。
       if (content.length === 0) {
         const directory = await directoryBlock(options, workDate.date)
-        return renderEvidence(options, workDate, weekday, directory)
+        const session = await sessionBlock(ctx, options, workDate.date)
+        return renderEvidence(options, workDate, weekday, directory + session)
       }
 
       const { body, autoTitled } = ensureTitle(content, workDate.date)
@@ -495,7 +532,8 @@ export function apply(ctx: Context, config: DailyConfigInput | undefined): void 
       `[daily-report] loaded (root: ${options.reportRoot}, soft: ${options.itemSoftChars} 字,` +
       ` pending hint: ${options.inlinePendingItems ? 'on' : 'off'},` +
       ` git evidence: ${options.includeGitEvidence ? 'on' : 'off'},` +
-      ` directory evidence: ${options.includeDirectoryEvidence ? `on (${options.directoryPath || '未选择目录'})` : 'off'},` +
+      ` directory evidence: ${options.includeDirectoryEvidence ? `on (${directoryDirList(options).join(', ') || '未选择目录'})` : 'off'},` +
+      ` session evidence: ${options.includeSessionEvidence ? `on (${options.sessionIds.length} 个会话)` : 'off'},` +
       ` prompt guidance: ${options.includePromptGuidance ? 'on' : 'off'})`,
     )
     return () => {
