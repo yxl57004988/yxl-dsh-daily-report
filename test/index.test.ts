@@ -78,6 +78,14 @@ describe('插件形状', () => {
   })
 })
 
+describe('client 设置页目录选择', () => {
+  it('所有目录选择按钮都传回调而不是旧的字符串字段名', () => {
+    const source = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+    expect(source).not.toContain('pickButton("reportRoot")')
+    expect(source).toContain('pickButton((picked) => update({ reportRoot: picked }))')
+  })
+})
+
 describe('resolveDailyConfig', () => {
   // 这个期望值必须和 src/config.ts 的兜底字面量一致——DSH 不会把 schema 的
   // .default() 折进 config，兜底在代码里。

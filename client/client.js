@@ -709,7 +709,7 @@ window.__ModuleLoader__.load({
               disabled: readonly || saving,
               onChange: (value) => update({ reportRoot: value }),
             }),
-            pickButton("reportRoot"),
+            pickButton((picked) => update({ reportRoot: picked })),
           ),
         ),
 
