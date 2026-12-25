@@ -1,0 +1,82 @@
+{
+  "name": "yxl-dsh-daily-report",
+  "version": "0.1.0",
+  "private": true,
+  "description": "每日日报写盘：格式强校验 + 未完成事项承继 + git / 目录素材参考来源；DSH 0.3 设置页可配置日报目录、目录选择与图片识别；附 CLI 供定时弹窗复用同一份逻辑",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yxl57004988/yxl-dsh-daily-report.git"
+  },
+  "homepage": "https://github.com/yxl57004988/yxl-dsh-daily-report#readme",
+  "bugs": {
+    "url": "https://github.com/yxl57004988/yxl-dsh-daily-report/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "daily-report"
+  ],
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "default": "./lib/client.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "tools"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.5"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-api-remotes"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "tsdown && node scripts/build-client.mjs",
+    "watch": "tsdown --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "smoke": "node scripts/smoke.mjs",
+    "check": "node scripts/check.mjs",
+    "rebuild": "node scripts/rebuild.mjs",
+    "popup": "python tools/daily-report-popup.py",
+    "prepare": "tsdown && node scripts/build-client.mjs"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "~3.20.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.2.1",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.5"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.5",
+    "@types/node": "^22.0.0",
+    "tsdown": "0.23.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.8"
+  }
+}

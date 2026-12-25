@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.base.json",
+  "//": "只做类型检查（tsc --noEmit）；产物由 tsdown 负责，因此这里不设 rootDir/outDir。",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["src", "test", "tsdown.config.ts", "vitest.config.ts"]}

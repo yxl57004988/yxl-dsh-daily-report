@@ -1,2 +1,462 @@
 # yxl-dsh-daily-report
-deepseek-harness 日报插件
+
+把「每日日报」做成 DSH 插件：**格式强校验 + 未完成事项承继 + git 提交证据**，
+并提供一条不依赖 Kilo 的**定时确认弹窗**。
+
+移植自参考实现 `D:\www\xt-api\.kilo\plugin\tools\daily-report.tool.ts`（Kilo 插件）。
+
+## 它解决什么
+
+原来这条链是：
+
+```
+计划任务 → Windows Terminal → Kilo TUI → daily-report agent → AI 预览 → 人工确认 → 提交 AI-work
+```
+
+（见 `.kilo/scripts/submit-daily-report.ps1` 与 `.kilo/plans/ext/日报定时提交-v1.1.0-*.md`）
+
+本插件把它拆成两条**互不依赖 Kilo** 的路，共用同一份校验与落盘逻辑：
+
+| 入口 | 谁触发 | 干什么 |
+|---|---|---|
+| `daily_report` 工具 | 在 DSH 里说「写日报」 | 取证（承继 + git 提交）→ 模型归纳 → 预览确认 → 落盘 |
+| 定时确认弹窗 | 计划任务（工作日定时） | 弹窗预填承继项 → 人工编辑确认 → 落盘 |
+
+## 日报口径（插件自带提示词）
+
+装上插件后，模型会自动获得一段系统提示（`ctx.systemPrompt.section`，段名 `plugin:daily-report-guidance`）：
+
+- **格式**：`序号.事项描述<进度% 备注>`，两段固定为 `{上一工作日}（昨日进度）` + `{当日}（今日待办）`；
+- **承继**：上一工作日未完成（<100% 或标注待定/待开发/需求有变）的条目必须原样带入；
+- **禁技术细节**：报错原文、堆栈、文件路径、分支名、`feat/fix` 前缀都不进正文；
+- **git 证据只是依据**：`fix(现金流预测): 明细导出文件名按格子命名`
+  要转成 `【报表】-【现金流预测明细导出文件名按格子命名】-【100%】`。
+
+这段提示随插件走，不需要像 Kilo 那样配 `.kilo/agent/*.md` + `kilo.json.instructions`。
+不想要它可以设 `includePromptGuidance: false`。
+
+## 设置页（DSH 0.3：设置 → 日报）
+
+![设置 → 日报](docs/settings-page.png)
+
+浏览器半边 `client/client.js`（构建成 `lib/client.js`）在 `settings.section` 注册一页「日报」，
+和 MySQL 查询设置页同一个模式：读 `ctx.configForms` 的表单快照，用 `form.mutate()` 写回
+profile 的 `cordis.patch.yml`，保存后**立即生效，无需重启**。
+
+能配的项：
+
+- **日报目录**（`reportRoot`）：输入框 +「选择目录」按钮（走 `ctx.uiWorkspace.pickDirectory()` 的 Host 原生目录选择器）
+- **参考来源**（可同时勾）：
+  - **Git 提交**：Git 仓库目录、最多提交条数
+  - **目录素材**：素材目录、当日判定（按创建时间 / 按修改时间）、递归层数、最多素材条数、
+    「读取图片内容」开关、最多识别图片数、每个文本摘录字数
+- 保存 / 放弃修改 / 未保存提示
+
+这些可编辑字段在 Config 里都是 `.volatile()`：`apply` 不把它们缓存成常量，每次 `daily_report`
+执行 `resolveDailyConfig(config)` 时才 `.get()`。配置变更还会触发 `loader/volatile-update`，
+插件把生效值镜像回 `daily-report.config.json`，所以独立运行的 CLI / 定时任务也能看到新设置。
+
+### 目录素材（参考来源 · 选项 2）怎么工作
+
+`includeDirectoryEvidence: true` 且填了 `directoryPath` 之后，`daily_report` 的取证回执与
+`cli.js outline/draft` 都会多一段「📁 目录素材」：
+
+- 递归扫描该目录，按 `directoryMatch` 判断是否命中目标日期（`created` = birthtime 创建时间，
+  `modified` = mtime 修改时间；本地时区 00:00–24:00）；
+- 跳过 `node_modules` / `.git` / `dist` / `build` 等目录；自动排除日报根目录本身；
+- 文本按扩展名识别，最多摘录 `directoryTextChars` 个字符（默认 800，>4MB 的文件不读内容）；
+- 图片在 `directoryReadImages` 打开时调用配置的 `llm` 视觉能力生成一句描述
+  （同一张图按「路径 + 大小 + mtime」缓存到 `~/.dsh/cache/daily-report/directory-images.json`），
+  一次最多识别 `directoryMaxImages` 张；
+- 当天新建的文件夹也会列一行；`directoryMaxFiles` 只取最早的 N 条，超出标 `truncated`。
+
+这些只是**证据**（给模型归纳用，仍会提示「不要照抄路径/文件名/技术细节」）；写入日报正文
+仍走原来的格式强校验。目录读不到、没配置或识别失败都只会在回执里降级说明，不会让工具报错。
+
+## 两种调用方式（工具）
+
+```
+daily_report()                             → 只取证，不写盘（回执带回承继清单 + git 证据）
+daily_report(content, work_date?, append?) → 校验后写入
+```
+
+**为什么要有"只取证"这一档**：如果只能靠"先传占位内容"取证，占位内容会被真的写进日报。
+无 `content` 时工具**不碰任何文件**，只把证据与下一步说明回给模型。
+
+校验失败（含禁用词、超 120 字）一律 **抛错**，而不是把 `❌ …` 当正常返回值——
+后者会让模型分不清"写成了"和"被拒了"。
+
+## 从 73 份历史日报反推的真实规律
+
+工具里的规则此前是照着模板推的，踩过重复、日期错、追加叠写三个坑。下面是**从
+`daily_reports` 下 73 份实际文件里统计出来**的规律（复现脚本：`scripts/analyze-daily-reports.mjs`）。
+
+### 1. 永远两段（72/73 份）
+
+唯一那份 4 段的是 `2026-10-09-日报.txt`——**同一天被写了两遍**，整份重复。
+根因是"文件已存在时追加"。所以 `append` 默认值已改为 **false（整份覆盖）**：
+同一天再写一次通常是修订，覆盖才对；追加会叠成两份。
+
+### 2. 逐条滚动规律（09-18 起每份都成立）
+
+| 规律 | 验证结果 |
+|---|---|
+| 「昨日进度」的条目 = 「今日待办」的**前 N 条、原样同序** | 09-18 起全部成立 |
+| 「昨日进度」的条目全部来自**上一份的「今日待办」** | 09-11 起 0 例外 |
+| 上一份未完成（<100%）的条目**一条不漏**地承继 | 09-11 起 0 条漏带 |
+| 100% 完成的条目**不再出现**在「昨日进度」里 | 全部成立 |
+
+所以第二段 = 第一段那几条（原样）+ 当天新增。**承继 3–5 条 + 新增 2–5 条**是常态
+（每段 5 条最常见，59 次）。
+
+### 3. 第一段标题用**内容所属那天**，不是"上一个工作日"
+
+这条最容易搞错，两处实证：
+
+```
+2026-09-30-日报.txt  段标题 = 2026-09-24（昨日进度）   ← 中间 5 天没写日报，就写真实来源日
+2026-10-08-日报.txt  段标题 = 2026-10-07（昨日进度）   ← 但 10-07 根本没有日报文件
+```
+
+第一份是诚实写法；第二份是**照"上一工作日"推的，日期是编的**。工具现在会从上一份
+日报的标题里读**真实日期**并直接告诉模型「第一段标题应为 `YYYY-MM-DD（昨日进度）`」。
+统计里"首段与上一工作日差 2–3 天"有 13 份，正是空档期的正常处理。
+
+### 4. 写法在 09-14 定型为 `【模块】-【事项】-【进度%，备注】`
+
+| 月份 | 条目数 | `<40%>` | `【40%】` | 带 `【模块】` |
+|---|---|---|---|---|
+| 2026-06 | 80 | 38% | 0% | **0%** |
+| 2026-07 | 245 | 57% | 0% | **0%** |
+| 2026-08 | 210 | 91% | 0% | **0%** |
+| 2026-09 | 203 | 44% | 49% | 50% |
+| **2026-10** | 34 | **0%** | **100%** | **100%** |
+
+09-14 起 `<40%>` 写法彻底消失。工具的 lint 提示已同步改成新写法，不再教 `<进度%>`。
+
+### 5. git 证据按 `user.email` 过滤是对的
+
+同一个人会有多个显示名（本机实测：`yxl` 与 `颜小龙` 共用 `57004988@qq.com`），
+但邮箱稳定。同事的提交（`张鑫`/`zhangxin`/`lgz` 用别的邮箱）不属于本人日报——
+统计过：某天 master 上被合入 6 条同事提交，若不过滤会把别人的活记成自己的。
+
+## 一键生成（AI 草稿）
+
+```powershell
+# 取证 → 调大模型把当天 git 提交归纳成条目 → 输出草稿（不写盘）
+node lib\cli.js draft --date 2026-10-08
+
+# 校验通过后直接落盘
+node lib\cli.js draft --save
+```
+
+输出（实测 2026-10-08，5.6 秒，tokens 1055+1144，0 违规）：
+
+```
+2026-10-08（今日待办）
+1.【订单】-【离职自动交接项目】-【40%，需求有变，待定】
+2.【报表】-【回款率数据权限问题修正】-【50%】
+3.【报表】-【待补关联回款记录清洗】-【60%，范围与清单已核验，待执行】
+4.【报表】-【现金流预测-全阶段预测】-【0%，未开发】
+5.【报表】-【现金流预测类型1明细导出文件名按格子命名】-【100%，已提交，池与指标间加分隔符】
+6.【报表】-【现金流预测类型1已开票预计明细口径修正】-【100%，已提交，表头与明细差异已修复】
+7.【报表】-【现金流预测类型1历史快照票集按快照月月末切分】-【100%，已提交，快照不再混入次月开票】
+8.【报表】-【现金流预测类型1明细差额格合并应回实收行】-【100%，已提交，导出补齐回款分摊金额与类型列】
+9.【报表】-【现金流预测类型1剩余改动整理提交】-【60%，另有 46 个文件未提交，待整理】
+```
+
+前 4 条是**原样承继**（昨日未完成），后 5 条是模型把当天提交**翻译成业务语言**的结果——
+注意 9 条里**没有一个**分支名、scope、文件名，模型还自己从"46 个文件未提交"推断出"待整理"。
+
+弹窗打开时会自动跑这一次（`draftOnOpen`），所以到点看到的就是草稿而不是空框；
+失败（没配 key / 网络不通）会退回"只用承继项预填"并说明原因，不会白屏。
+想关掉：`--no-draft` 或配置里 `draftOnOpen: false`。
+
+> ⚠️ 如果目标日报**已经存在**，弹窗按"已有内容优先"预填，不会用草稿覆盖已定稿的东西；
+> 想用草稿就点「重新生成草稿」（它会问一次再覆盖编辑框）。
+
+## 配置
+
+### 本机配置：`daily-report.config.json`（推荐改这里）
+
+放在插件根目录，改它**不需要动 DSH profile、不需要重启**。带密钥，已在 `.gitignore` 里。
+
+```jsonc
+{
+  "reportRoot": "D:\\www\\xt-api\\.kilo\\daily_reports",
+  "gitRepo": "D:\\www\\xt-api",
+  "gitMaxCommits": 40,
+  "itemSoftChars": 60,
+  "draftOnOpen": true,
+  "llm": {
+    "apiKey": "",                                  // 留空则读环境变量
+    "baseUrl": "https://api.deepseek.com/v1",
+    "model": "deepseek-flash",
+    "temperature": 0.3,
+    "maxTokens": 2000,
+    "timeoutMs": 120000
+  }
+}
+```
+
+**apiKey 的取值顺序**：`config.llm.apiKey` → 环境变量 `DSH_DAILY_REPORT_API_KEY` → `DEEPSEEK_API_KEY` → 本文件。
+本机 DSH 的 key 存在 `~/.dsh/.credentials.yaml` 的 `refs.DEEPSEEK_API_KEY`（明文），可直接抄过来。
+共享仓库时请改用环境变量，别把 key 提上去。
+
+### 部署配置：profile 的 `cordis.patch.yml`
+
+这些键也能写在 profile 的行里（优先级高于本文件），但 profile 在工作区外，改一次要权限，
+所以**只建议放"与本机无关"的键**：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `reportRoot` | `D:\www\xt-api\.kilo\daily_reports` | 日报根目录；其下按 `{yyyy-mm}` 建子目录 |
+| `itemSoftChars` | `60` | 单条**建议**上限（只提示）。硬上限 120 字与禁用词表**不可配置** |
+| `inlinePendingItems` | `true` | 证据里是否附带上一份的未完成事项 |
+| `gitRepo` | `''` | git 仓库；留空按 `reportRoot` 反推（祖父目录） |
+| `gitMaxCommits` | `40` | 证据里最多列几条提交 |
+| `includeGitEvidence` | `true` | 是否取 git 证据 |
+| `includeDirectoryEvidence` | `false` | 是否取「目录素材」证据（选项 2） |
+| `directoryPath` | `''` | 素材目录 |
+| `directoryMatch` | `'created'` | 当日判定：`created` 创建时间 / `modified` 修改时间 |
+| `directoryMaxDepth` | `3` | 素材目录递归层数 |
+| `directoryMaxFiles` | `40` | 一次最多纳入多少条素材 |
+| `directoryReadImages` | `true` | 是否用大模型识别图片内容 |
+| `directoryMaxImages` | `6` | 一次最多识别多少张图片 |
+| `directoryTextChars` | `800` | 每个文本文件最多摘录多少字符 |
+| `includePromptGuidance` | `true` | 是否注册自带的日报口径系统提示 |
+| `draftOnOpen` | `true` | 弹窗打开时是否自动生成 AI 草稿 |
+
+⚠️ 执行期兜底仍在 `resolveDailyConfig` 里（CLI 不经过 DSH 的 schema 解析）；
+改默认值时 `src/config.ts` 的 schema 默认值与兜底字面量要一起改。
+
+DSH 0.3 起，`reportRoot` / `gitRepo` / `gitMaxCommits` / `includeGitEvidence` 与目录素材
+这组字段声明为 `.volatile()`，所以设置页可编辑、改后免重启；其余字段仍是普通配置。
+
+### 提示词在哪
+
+生成草稿的提示词在 `src/daily.ts` 的 `draftPrompt()`——**用 TS 写，不在 Python 里**。
+它内嵌了从真实日报里抄下来的样例（`【报表】-【项目及时率明细·补立项标注】-【100%，接口与导出已加标注】`），
+以及禁令清单（分支名/scope/文件名/堆栈）。要调文风就改这一个函数。
+
+## git 证据怎么取的（三个实测坑）
+
+1. **不用管道**：本机沙箱下 `spawnSync git EPERM`（管道 stdio 被拒）。改为把子进程 stdout
+   接到**临时文件的文件描述符**（`stdio: ['ignore', fd, 'ignore']`），再读文件。
+2. **拆成两次 `git log`**：`%s` 在 PR 合并提交上会很长，git 会把标题**折行**输出；
+   一次调用时无法把折行续行与文件路径区分开（实测把半句标题算成了"改动文件"）。
+   所以一次只取元数据、一次只取文件清单，按 hash 合并。
+3. **按作者过滤**：个人日报只归纳自己的提交（默认取仓库 `user.email`）。
+   过滤后一条都没有时**退一步**给全仓库当天的提交，并标注「含他人提交」——
+   报"当天无提交"会让用户以为白干一天，比给多更糟。
+
+## 构建与装载
+
+```powershell
+node ..\scripts\pnpm.mjs -C yxl-dsh-daily-report install
+node ..\scripts\pnpm.mjs -C yxl-dsh-daily-report typecheck
+node ..\scripts\pnpm.mjs -C yxl-dsh-daily-report build      # 产出 lib/index.js、lib/cli.js 与 lib/client.js
+node yxl-dsh-daily-report\scripts\smoke.mjs
+```
+
+`build` = `tsdown`（host 两个入口）+ `node scripts/build-client.mjs`（把 `client/client.js`
+复制成 `lib/client.js`，在 vm 里校验 `window.__ModuleLoader__.load({id, factory})` 的 id 必须等于包名）。
+冒烟脚本同样会用沙箱执行 client bundle，避免「普通 ESM」那种会让整个客户端模块图组装失败的写法。
+
+装着 `engines.dsh` 的版本已改成 `^0.3.0-rc.5`，peer/dev 依赖也对齐到 DSH 0.3.0-rc.5 的
+`dsh-tools` 与 cordis 4.2.1。DSH 0.3 下改 `name` 的 `?v=` 不保证会重新 import 模块（实测），
+最稳的免重启方式是用插件管理把该行禁用再启用（`plugin_manager set_plugin`，或 设置 → 插件 里的开关）。
+
+产物有两个入口，**刻意如此**：
+
+| 产物 | 谁用 |
+|---|---|
+| `lib/index.js` | DSH Loader（`package.json` 的 `main`） |
+| `lib/cli.js` | 定时弹窗与外部脚本（`outline` / `write` / `check` / `submit-text`） |
+
+CLI 不进 `exports`，DSH 永远不会 import 它，所以它读 argv/stdin 的顶层副作用不会在插件加载时触发。
+
+免重启热加载（写进 profile 的 patch，见仓库 README）：
+
+```yaml
+- insert:
+    - id: yxl-dsh-daily-report
+      name: 'file:///D:/www/dsh-plugins/yxl-dsh-daily-report/lib/index.js'
+```
+
+## 整条流水线：从零到跑通
+
+三段各自独立，可单独用：
+
+```
+① 证据 → 正文       DSH 里说「写日报」
+                    daily_report(无 content)  ──▶ 承继清单 + 当天 git 提交（不写盘）
+                    ──▶ 模型按自带口径归纳 ──▶ 展示给你确认 ──▶ daily_report(content) 落盘
+
+② 定时 → 人工确认    计划任务（工作日 18:30）──▶ tools\daily-report-popup.ps1
+                    ──▶ Python 弹窗（预填承继项）──▶ 你改/确认 ──▶ lib\cli.js 落盘
+
+③ 环境自检          tools\setup.ps1 -CheckOnly
+```
+
+① 和 ② 的校验与落盘走的是**同一份编译产物**（`src/daily.ts` → `lib/`），不存在两套判定。
+
+### 一条命令装齐
+
+```powershell
+cd D:\www\dsh-plugins\yxl-dsh-daily-report
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup.ps1 -RegisterTask -CreateShortcut
+```
+
+它按顺序做：构建（install/typecheck/build）→ 冒烟 → 检查 Python/tkinter →
+打印最近一份日报与承继候选 → 检查当天 git 证据 → **刷新 profile patch 里的 `?v=`**
+（不换时间戳的话 Node 会复用 ESM 缓存，改了代码也不生效）→ 注册计划任务 → 建开始菜单快捷方式。
+
+| 参数 | 作用 |
+|---|---|
+| `-CheckOnly` | 只自检（构建 + 冒烟 + 环境 + 证据 + 挂载），不注册任务、不建快捷方式 |
+| `-RegisterTask` | 注册计划任务（工作日定点唤起弹窗） |
+| `-CreateShortcut` | 开始菜单建「日报确认」（`-Force`，用于调休/补交） |
+| `-Time 17:30` | 改触发时刻（默认 `18:30`） |
+| `-Profile <名>` | 改挂载的目标 profile（默认 `web`） |
+| `-SkipBuild` | 产物已最新时跳过构建 |
+| `-Uninstall` | 删计划任务与快捷方式（**不动**插件代码与历史日报） |
+
+> profile 的 `cordis.patch.yml` 在工作区外，普通权限下**写不进去**（脚本会明确报出来并
+> 打印该行长什么样）。这一步要你自己在终端跑，或用管理员终端跑。
+
+### 每天的日常用法
+
+| 场景 | 命令 / 操作 |
+|---|---|
+| **一键生成**（最省事） | `node lib\cli.js draft --save` —— 取证 + 调模型归纳 + 落盘，一条命令 |
+| 在 DSH 里写（可对话调整） | 对我说「写今天的日报」→ 我取证、归纳、**展示正文**→ 你确认 → 落盘 |
+| 弹窗确认（到点自动） | 计划任务 → 弹窗（已在勾选 AI 草稿）→ 你改 → 确认 |
+| 只看草稿不落盘 | `node lib\cli.js draft` |
+| 只看承继与 git 证据 | `python tools\daily-report-popup.py --check` |
+| 只想手动弹窗 | `python tools\daily-report-popup.py`（不受节流） |
+| 弹窗但不要 AI 草稿 | `python tools\daily-report-popup.py --no-draft` |
+| 开始菜单 | 点「日报确认」= 包装脚本 `-Force`（忽略周末与节流） |
+| 跑计划任务本身 | `Start-ScheduledTask -TaskName 'DSH-DailyReport-Popup'`（**走节流**） |
+| 强制清节流 | `Remove-Item 'D:\www\xt-api\.kilo\scripts\state\popup-launched.txt'` |
+| 看日志 | `D:\www\xt-api\.kilo\scripts\logs\daily-report-popup-YYYYMM.log` |
+| 撤销定时 | `tools\setup.ps1 -Uninstall` |
+
+### 为什么"git 自动写入"不是 git 钩子
+
+没有用 `post-commit` 之类的钩子——**提交时写日报会把一件没做完的事拆成十几条**，
+而且当天最后一次提交之后的工作（以及未提交的改动）会漏掉。所以设计成
+**按天汇总**：你要日报时，插件去读当天（按作者过滤）的全部提交 + 未提交改动数，
+由模型归纳成条目。未提交的改动也在证据里，这是钩子做不到的。
+
+## 定时确认弹窗（细节）
+
+```powershell
+# 只读自检（不弹窗）：看承继项与 git 证据
+python tools\daily-report-popup.py --check
+
+# 立即弹窗（忽略周末与节流）
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\daily-report-popup.ps1 -Force
+
+# 模拟计划任务（不真正弹窗，只写日志）
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\daily-report-popup.ps1 -DryRun -Force
+```
+
+弹窗分工（**刻意的**）：Python 只做壳（收集输入、显示回执），
+格式校验、承继解析、落盘全部回调 `lib/cli.js`。
+这样弹窗与 DSH 工具用同一份判定，不会出现"弹窗说合规、工具说超标"。
+
+### 计划任务（本机已装）
+
+```powershell
+# 查状态
+schtasks /Query /TN "DSH-DailyReport-Popup" /FO LIST
+# 或
+Get-ScheduledTaskInfo -TaskName 'DSH-DailyReport-Popup'
+```
+
+实测注册结果（2026-10-08）：
+
+```
+TaskName:      \DSH-DailyReport-Popup
+Next Run Time: 2026/10/8 18:30:00
+Status:        Ready
+```
+
+动作是 `powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File <插件>\tools\daily-report-popup.ps1`。
+
+**装到别的机器**时用 `tools\setup.ps1 -RegisterTask`；或手工：
+
+```powershell
+$plugin = 'D:\www\dsh-plugins\yxl-dsh-daily-report'
+$action  = New-ScheduledTaskAction -Execute 'powershell.exe' `
+  -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$plugin\tools\daily-report-popup.ps1`""
+$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At '18:30'
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -DontStopOnIdleEnd
+Register-ScheduledTask -TaskName 'DSH-DailyReport-Popup' -Action $action -Trigger $trigger `
+  -Settings $settings -Description '工作日 18:30 弹出日报确认框（不依赖 Kilo）'
+```
+
+- **`-ExecutionPolicy Bypass` 不能省**：本机执行策略是 `Restricted`，`.ps1` 直接被拒。
+- `-WindowStyle Hidden` 只隐藏那个 powershell 宿主窗口，Python 弹窗照常出现。
+- 旧的 `\Kilo-DailyReport-Submit` 任务**一直在跑**（2026-10-08 实测它 18:30 准时拉起了
+  Kilo TUI，见 `.kilo\scripts\logs\daily-report-submit-2026-10.log`），与新建的任务
+  **同时在 18:30 触发**。已用
+  `Disable-ScheduledTask -TaskName 'Kilo-DailyReport-Submit'` 禁用（脚本与配置保留，可随时恢复）。
+- ⚠️ 查任务注意：本机沙箱下 `schtasks` **恒定报** `ERROR: The system cannot find the path
+  specified`，**连存在的任务也查不到**——别把这个报错当成"任务不存在"的证据（我踩过）。
+  要么在非沙箱终端里查，要么看旁证：`.kilo\scripts\state\launched-{date}.txt` 的写时间
+  （只有旧脚本会写它，写时间就是它最后一次触发的时间）。
+- 手工触发 `Start-ScheduledTask` **会走 1 小时节流**；想立刻弹窗直接跑
+  `python tools\daily-report-popup.py` 或点开始菜单快捷方式。
+
+### 编码要求（踩过就报语法错）
+
+`tools\daily-report-popup.ps1` 必须存为 **UTF-8 with BOM**。
+PowerShell 5.1 在没有 BOM 时按 ANSI(cp936) 解析，中文注释会触发语法错误。
+另外**不要用 `??`**（PS7 才有）：5.1 会报 `Unexpected token '??'`。校验方法：
+
+```powershell
+$errors = $null
+[System.Management.Automation.Language.Parser]::ParseFile('<脚本路径>', [ref]$null, [ref]$errors)
+$errors.Count   # 0 才算过
+```
+
+## 结构
+
+| 文件 | 作用 |
+|---|---|
+| `src/index.ts` | host 半边：注册 `daily_report` 工具 + 日报口径提示段 |
+| `src/daily.ts` | 纯逻辑：路径推导、格式校验、承继解析、git 证据、落盘 |
+| `src/directory.ts` | 目录素材：当日扫描、文本摘录、图片描述（视觉大模型 + 缓存）、渲染 |
+| `src/cli.ts` | 命令行入口：`outline` / `write` / `check` / `submit-text` |
+| `src/config.ts` | schemastery 配置 schema 与执行期兜底 |
+| `client/client.js` | 浏览器半边（lazy-CJS）：`settings.section` 的「日报」设置页 |
+| `scripts/build-client.mjs` | 把 `client/client.js` 复制到 `lib/client.js` 并在 vm 里校验 id/导出 |
+| `tools/daily-report-popup.py` | 定时确认弹窗（tkinter）；校验与落盘回调 `lib/cli.js` |
+| `tools/daily-report-popup.ps1` | 计划任务的入口：判周末、节流、记日志、唤起弹窗 |
+| `tools/setup.ps1` | 一键部署/自检/卸载：构建 → 冒烟 → 环境 → 证据 → 挂载 → 任务 → 快捷方式 |
+| `cordis.patch.yml` | 组合包层：profile 的 `dsh.profile.bundles` 列出本包时应用 |
+| `cordis.overlay.yml` | 开发期 overlay，直连 `lib/index.js`，不写进任何 profile |
+| `scripts/smoke.mjs` | 产物冒烟校验：只 import 产物、不起子进程，本机可跑 |
+
+## 与参考实现（Kilo）的差异
+
+| # | 差异 | 原因 |
+|---|---|---|
+| 1 | 根目录改为可配置，默认值与原实现相同 | 原实现 `resolve(__dirname, '..', '..', 'daily_reports')` 反推，插件一挪窝就写错地方 |
+| 2 | 缺标题行时**必补**目标日期那段 | 原实现只在首行不是标题时补；追加时会把条目挂到上一段标题下 |
+| 3 | 校验失败**抛错** | 原实现返回 `❌ …` 字符串，模型会当成"写成了" |
+| 4 | 新增 git 证据与承继清单 | "结合提交记录让模型汇总"需要证据；原实现靠模型自己翻文件 |
+| 5 | 新增定时弹窗（不依赖 Kilo/DSH） | 原实现这条链要拉起 Kilo TUI |
+| 6 | 承继只取**末段** | 整份扫描会把「昨日进度」段一起带进来，候选成对重复（实测） |
+
+## 待办
+
+- 定时 watch 脚本（`D:\www\xt-api\.kilo\scripts\daily-report-watch.ps1`）仍只按 **git 提交变化** 触发：
+  开了「目录素材」后，如果当天没有 git 提交，每小时的任务还不会因为目录里出现新素材而重跑 draft。
+  要全自动，需要把 `outline.directoryText` 的指纹也放进它的状态文件。
+- **平台报送（AI-work）没有跟着剥离**：`get_my_daily_context` / `submit_daily_report`
+  是 Kilo 侧托管的远程 MCP 工具，DSH 目前没有任何 MCP 支持，本地也找不到接口配置。
+  现在的做法是弹窗里「复制报送文本」把两段转成可粘贴格式（每条一个 `<p>`、尖括号已转义），
+  平台提交仍在网页端手工完成。要真正接上，需要拿到 AI-work 的接口与凭据。
