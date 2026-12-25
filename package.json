@@ -61,8 +61,7 @@
     "smoke": "node scripts/smoke.mjs",
     "check": "node scripts/check.mjs",
     "rebuild": "node scripts/rebuild.mjs",
-    "popup": "python tools/daily-report-popup.py",
-    "prepare": "tsdown && node scripts/build-client.mjs"
+    "popup": "python tools/daily-report-popup.py"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "~3.20.1"

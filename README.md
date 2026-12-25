@@ -317,6 +317,10 @@ node yxl-dsh-daily-report\scripts\smoke.mjs
 复制成 `lib/client.js`，在 vm 里校验 `window.__ModuleLoader__.load({id, factory})` 的 id 必须等于包名）。
 冒烟脚本同样会用沙箱执行 client bundle，避免「普通 ESM」那种会让整个客户端模块图组装失败的写法。
 
+`lib/` 已随仓库入库，GitHub 安装（`pnpm add https://github.com/yxl57004988/yxl-dsh-daily-report`）
+直接使用产物，不需要在安装期跑构建脚本；因此 `package.json` 不配置 `prepare` / `postinstall`
+生命周期钩子（否则 pnpm 12 的 `allowBuilds` 策略会拦截 Git 依赖安装）。改源码后手动跑上面的 `build` 即可。
+
 装着 `engines.dsh` 的版本已改成 `^0.3.0-rc.5`，peer/dev 依赖也对齐到 DSH 0.3.0-rc.5 的
 `dsh-tools` 与 cordis 4.2.1。DSH 0.3 下改 `name` 的 `?v=` 不保证会重新 import 模块（实测），
 最稳的免重启方式是用插件管理把该行禁用再启用（`plugin_manager set_plugin`，或 设置 → 插件 里的开关）。
