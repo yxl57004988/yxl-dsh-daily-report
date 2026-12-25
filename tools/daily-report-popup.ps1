@@ -1,21 +1,19 @@
-﻿<#
+<#
 .SYNOPSIS
-  工作日定时唤起「日报确认弹窗」（不依赖 Kilo、不依赖 DSH）。
+  工作日定时唤起「日报确认弹窗」（不依赖 DSH）。
 
 .DESCRIPTION
-  接替原来的 .kilo\scripts\submit-daily-report.ps1：那条链是
-  「计划任务 → Windows Terminal → Kilo TUI → daily-report agent → AI 预览 → 人工确认 → 提交平台」，
-  本脚本把中间整条 Kilo 链换成 `tools\daily-report-popup.py` 一个原生弹窗：
+  本脚本负责判周末 / 节流 / 记日志，然后调 `tools\daily-report-popup.py` 一个原生弹窗：
 
       计划任务 → 本脚本（判周末/节流/记日志）→ python 弹窗 → 人工确认 → lib\cli.js 落盘
 
   日报的**格式校验、承继解析、写盘**全部由 lib\cli.js（TypeScript 产物）完成，
   Python 只负责收集输入，所以弹窗与 DSH 插件用的是同一份判定逻辑。
 
-  与旧脚本一致的几条设计（都是踩过的坑）：
+  几条设计（都是踩过的坑）：
     1) 周末不触发（任务层已排除 + 本脚本兜住 StartWhenAvailable 的周末补跑）；
-    2) 用**时间节流**而不是「按天一次性」标记：旧版按天标记让 18:30 的正式触发
-       被白天的调试触发永久拦下（见 日报定时提交-v1.1.0 方案文档）；
+    2) 用**时间节流**而不是「按天一次性」标记：按天标记会让 18:30 的正式触发
+       被白天的调试触发永久拦下；
     3) 致命错误不弹阻塞式 MessageBox：无人值守时弹窗会把脚本挂住直到被任务
        计划程序终止。
 
@@ -29,7 +27,7 @@
 #>
 [CmdletBinding()]
 param(
-    # 日报根目录；留空则由 python 侧自行解析（环境变量 → 内置默认值）
+    # 日报根目录；留空则按环境变量 DSH_DAILY_REPORT_ROOT → 本地配置 reportRoot 解析（无默认值）
     [string]$Root,
 
     # python 可执行文件；默认取 PATH 里的 python
@@ -57,13 +55,13 @@ $repoDir   = Split-Path -Parent $pluginDir
 $popup     = Join-Path $toolsDir 'daily-report-popup.py'
 $cli       = Join-Path $pluginDir 'lib\cli.js'
 
-# 日志与状态落在**日报工作区**（与旧脚本同址，便于对照历史）：
+# 日志与状态落在**日报工作区**：
 # 不能落在插件目录，否则换工作区/换机器时日志跟着插件跑，排查时找不到。
 $workspace = 'D:\www\xt-api'
 if ($Workspace) {
     $workspace = $Workspace
 } elseif ($Root) {
-    # $Root 形如 <工作区>\.kilo\daily_reports → 上两级即工作区。
+    # $Root 是日报根目录 → 上两级即工作区。
     $resolved = [System.IO.Path]::GetFullPath($Root)
     $workspace = Split-Path -Parent (Split-Path -Parent $resolved)
 } elseif ($env:DSH_DAILY_REPORT_ROOT) {

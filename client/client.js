@@ -33,7 +33,7 @@ window.__ModuleLoader__.load({
       reportRootTitle: "日报目录",
       reportRoot: "日报目录",
       reportRootHint: "日报会写入该目录下的 {yyyy-mm}\\{yyyy-mm-dd}-日报.txt",
-      inputPlaceholder: "例如 D:\\www\\xt-api\\.kilo\\daily_reports",
+      inputPlaceholder: "例如 D:\\reports\\daily_reports",
       sourcesTitle: "参考来源",
       sourcesHint: "勾选后，取证时把对应来源一起带进日报草稿；它们只作归纳依据，不会原样写进正文。",
       git: "Git 提交",
@@ -76,18 +76,23 @@ window.__ModuleLoader__.load({
       directoryPaths: "素材目录（可多选）",
       addDir: "添加素材目录",
       sessionsTitle: "DSH 会话",
-      sessionsHint: "勾选 DSH 会话作为参考来源；按工作区分组，可切换日期补历史日报。",
+      sessionsHint: "勾选工作区即可（可多选）：自动取这些工作区在目标日期有消息的会话；补历史日报时给 daily_report 传 work_date。",
       sessionsEnable: "纳入会话素材",
-      sessionDate: "查看日期",
-      sessionDateHint: "列出该日期有更新的会话（按最后更新时间）。切到以前日期可勾选历史会话补日报。",
-      sessionShowAll: "显示全部日期（含更早的会话）",
-      sessionNone: "这个日期没有可选的会话；可以勾选「显示全部日期」。",
-      sessionCount: "已勾选 {n} 个会话",
-      sessionClear: "清空已选",
       sessionMaxChars: "每个会话最多摘录字数",
-      sessionNote: "只取目标日期当天的用户 / 助手消息；别的日期消息不会参与。",
-      sessionUnavailable: "当前页面没有会话列表能力（缺少 useSessions / useWorkspaces）。",
-      sessionUntitled: "（无标题会话）",
+      sessionMaxSessions: "最多纳入会话数",
+      sessionNote: "默认用 daily_report 的 work_date（当天）；传历史日期就筛那一天的会话。只取目标日期的用户 / 助手消息。",
+      sessionUnavailable: "当前页面拿不到工作区列表（缺少 useWorkspaces）。",
+      sessionNoWorkspaces: "当前没有可选的工作区。",
+      sessionWorkspaceCount: "已勾选 {n} 个工作区",
+      templateTitle: "自定义日报模板",
+      templateHint: "已填入默认两段式模板，可自行修改。可用：{{date}} {{weekday}} {{previousDate}} {{previousItems}} {{newItems}} {{items}}；不能为空且必须包含 {{items}}。条目行仍须符合序号.【模块】-【事项】-【进度%】的强校验。",
+      templatePlaceholder: "例如：\n{{date}}（今日待办）\n{{items}}",
+      templateReset: "恢复默认模板",
+      templatePreview: "预览（示例值）",
+      templateMustItems: "模板必须包含 {{items}} 占位符",
+      templateUnknown: "未知占位符：{names}",
+      templateBlockLine: "{{items}} / {{previousItems}} / {{newItems}} 必须各自单独占一行",
+      templateBadTitle: "模板第一行必须是日期标题，例如 {{date}}（今日待办）",
     };
 
     const en = {
@@ -99,7 +104,7 @@ window.__ModuleLoader__.load({
       reportRootTitle: "Report directory",
       reportRoot: "Report directory",
       reportRootHint: "Reports are written under this directory as {yyyy-mm}\\{yyyy-mm-dd}-日报.txt",
-      inputPlaceholder: "e.g. D:\\www\\xt-api\\.kilo\\daily_reports",
+      inputPlaceholder: "e.g. D:\\reports\\daily_reports",
       sourcesTitle: "Evidence sources",
       sourcesHint: "Checked sources feed the report draft as evidence only; they are never copied verbatim.",
       git: "Git commits",
@@ -142,18 +147,23 @@ window.__ModuleLoader__.load({
       directoryPaths: "Source directories",
       addDir: "Add source directory",
       sessionsTitle: "DSH sessions",
-      sessionsHint: "Pick DSH sessions as evidence; grouped by workspace, switch dates to backfill older reports.",
+      sessionsHint: "Tick workspaces (multi-select). Those workspaces' sessions with messages on the target date are used automatically; pass work_date to backfill an older report.",
       sessionsEnable: "Include session evidence",
-      sessionDate: "View date",
-      sessionDateHint: "Lists sessions updated on this date. Pick an earlier date to select history for an old report.",
-      sessionShowAll: "Show all dates (including older sessions)",
-      sessionNone: "No selectable sessions on this date; try “Show all dates”.",
-      sessionCount: "{n} session(s) selected",
-      sessionClear: "Clear selection",
       sessionMaxChars: "Chars per session",
-      sessionNote: "Only user / assistant messages from the target date are used.",
-      sessionUnavailable: "This page cannot read sessions (useSessions / useWorkspaces are missing).",
-      sessionUntitled: "(untitled session)",
+      sessionMaxSessions: "Max sessions",
+      sessionNote: "Uses the daily_report work_date (today by default); pass an earlier date to filter history. Only user / assistant messages from that date are used.",
+      sessionUnavailable: "Workspaces are unavailable on this page (useWorkspaces is missing).",
+      sessionNoWorkspaces: "No workspaces to choose from.",
+      sessionWorkspaceCount: "{n} workspace(s) selected",
+      templateTitle: "Custom daily report template",
+      templateHint: "A default two-section template is filled in and can be edited. Available: {{date}} {{weekday}} {{previousDate}} {{previousItems}} {{newItems}} {{items}}; the template cannot be empty and must contain {{items}}. Item lines still need the strict numbering and % progress format.",
+      templatePlaceholder: "e.g.\n{{date}}（今日待办）\n{{items}}",
+      templateReset: "Restore default template",
+      templatePreview: "Preview (sample values)",
+      templateMustItems: "Template must contain the {{items}} placeholder",
+      templateUnknown: "Unknown placeholder: {names}",
+      templateBlockLine: "{{items}} / {{previousItems}} / {{newItems}} must each be on their own line",
+      templateBadTitle: "The first template line must be a date heading such as {{date}}（今日待办）",
     };
 
     const NS_CANDIDATES = [
@@ -241,6 +251,53 @@ window.__ModuleLoader__.load({
       return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
     }
 
+    const REPORT_TEMPLATE_PLACEHOLDERS = ["date", "weekday", "previousDate", "previousItems", "newItems", "items"];
+    const REPORT_TITLE_RE = /^\d{4}-\d{2}-\d{2}\s*[（(][^)）]*[)）]\s*$/;
+    const DEFAULT_REPORT_TEMPLATE = [
+      "{{previousDate}}（昨日进度）",
+      "{{previousItems}}",
+      "",
+      "{{date}}（今日待办）",
+      "{{items}}",
+    ].join("\n");
+
+    /** 客户端侧与 host 的 validateReportTemplate 保持同一套规则。 */
+    function reportTemplateProblem(template) {
+      const text = String(template ?? "").replace(/\r\n/g, "\n").trim();
+      if (!text) return { key: "templateMustItems" };
+      const allowed = new Set(REPORT_TEMPLATE_PLACEHOLDERS);
+      const names = [...new Set([...text.matchAll(/\{\{\s*([a-zA-Z][\w-]*)\s*\}\}/g)].map((m) => m[1]))];
+      const unknown = names.filter((name) => !allowed.has(name));
+      if (unknown.length > 0) {
+        return { key: "templateUnknown", params: { names: unknown.map((name) => `{{${name}}}`).join("、") } };
+      }
+      if (!names.includes("items")) return { key: "templateMustItems" };
+      for (const line of text.split("\n")) {
+        const trimmed = line.trim();
+        if (/\{\{\s*(items|previousItems|newItems)\s*\}\}/.test(trimmed)
+          && !/^\{\{\s*(items|previousItems|newItems)\s*\}\}$/.test(trimmed)) {
+          return { key: "templateBlockLine" };
+        }
+      }
+      const sample = text
+        .replace(/\{\{\s*date\s*\}\}/g, "2026-01-01")
+        .replace(/\{\{\s*previousDate\s*\}\}/g, "2025-12-31")
+        .replace(/\{\{\s*weekday\s*\}\}/g, "周四");
+      const first = sample.split("\n").map((line) => line.trim()).find((line) => line.length > 0) ?? "";
+      if (!REPORT_TITLE_RE.test(first)) return { key: "templateBadTitle" };
+      return null;
+    }
+
+    function renderTemplatePreview(template) {
+      return String(template ?? "").replace(/\r\n/g, "\n")
+        .replace(/\{\{\s*date\s*\}\}/g, "2026-08-18")
+        .replace(/\{\{\s*previousDate\s*\}\}/g, "2026-08-17")
+        .replace(/\{\{\s*weekday\s*\}\}/g, "周二")
+        .replace(/\{\{\s*previousItems\s*\}\}/g, "1.【模块】-【未完成事项示例】-【60%，待验证】")
+        .replace(/\{\{\s*newItems\s*\}\}/g, "2.【模块】-【今日新增事项示例】-【100%，已提交】")
+        .replace(/\{\{\s*items\s*\}\}/g, "1.【模块】-【示例事项】-【100%，已提交】");
+    }
+
     /** 把 host 的 schema-resolved value 收敛成表单草稿。 */
     function draftFromValue(value) {
       const v = value !== null && typeof value === "object" ? value : {};
@@ -259,8 +316,12 @@ window.__ModuleLoader__.load({
         directoryMaxImages: num(v.directoryMaxImages, 6),
         directoryTextChars: num(v.directoryTextChars, 800),
         includeSessionEvidence: v.includeSessionEvidence === true,
-        sessionIds: stringArray(v.sessionIds),
         sessionMaxChars: num(v.sessionMaxChars, 3000),
+        sessionWorkspaceIds: stringArray(v.sessionWorkspaceIds),
+        sessionMaxSessions: num(v.sessionMaxSessions, 8),
+        reportTemplate: typeof v.reportTemplate === "string" && v.reportTemplate.trim().length > 0
+          ? v.reportTemplate
+          : DEFAULT_REPORT_TEMPLATE,
       };
     }
 
@@ -412,9 +473,6 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = React.useState(null);
       const [saving, setSaving] = React.useState(false);
       const seeded = React.useRef(undefined);
-      const [sessionDate, setSessionDate] = React.useState(() => localDateString(new Date()));
-      const [showAllSessions, setShowAllSessions] = React.useState(false);
-      const sessionsState = typeof props.useSessions === "function" ? props.useSessions((s) => s) : undefined;
       const workspacesState = typeof props.useWorkspaces === "function" ? props.useWorkspaces((s) => s) : undefined;
 
       React.useEffect(() => {
@@ -452,10 +510,10 @@ window.__ModuleLoader__.load({
         ...prev,
         [field]: prev[field].filter((_, i) => i !== index),
       }));
-      const toggleSession = (id, checked) => setDraft((prev) => {
-        const current = new Set(prev.sessionIds);
+      const toggleWorkspace = (id, checked) => setDraft((prev) => {
+        const current = new Set(prev.sessionWorkspaceIds);
         if (checked) current.add(id); else current.delete(id);
-        return { ...prev, sessionIds: [...current] };
+        return { ...prev, sessionWorkspaceIds: [...current] };
       });
 
       const pickThen = async (apply) => {
@@ -507,43 +565,18 @@ window.__ModuleLoader__.load({
         }, addLabel),
       );
 
-      const sessionBy = sessionsState && sessionsState.byId ? sessionsState.byId : {};
       const workspaceList = workspacesState && Array.isArray(workspacesState.items) ? workspacesState.items : [];
-      const sessionGroups = [];
-      for (const workspace of workspaceList) {
-        const ids = Array.isArray(workspace.sessionIds) ? workspace.sessionIds : [];
-        const rows = [];
-        for (const id of ids) {
-          const summary = sessionBy[id];
-          if (!summary || summary.blank === true) continue;
-          if (summary.origin === "subagent") continue;
-          const stamp = typeof summary.updatedAt === "number" ? localDateString(summary.updatedAt) : "";
-          if (!showAllSessions && stamp !== sessionDate) continue;
-          const hints = summary.projections && summary.projections.values ? summary.projections.values : undefined;
-          const cached = sessionsState && sessionsState.projectionsBySession
-            ? sessionsState.projectionsBySession[id]
-            : undefined;
-          const cachedValues = cached && cached.values ? cached.values : undefined;
-          const title = (hints && typeof hints.title === "string" && hints.title)
-            || (cachedValues && typeof cachedValues.title === "string" && cachedValues.title)
-            || t("sessionUntitled");
-          rows.push({ id, title, updatedAt: summary.updatedAt });
-        }
-        rows.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-        if (rows.length > 0) {
-          sessionGroups.push({
-            key: workspace.workspaceId,
-            title: workspace.title || workspace.workspaceId,
-            rows: rows.slice(0, 30),
-          });
-        }
-      }
-      const sessionListAvailable = sessionsState !== undefined && workspacesState !== undefined;
+      const workspacesAvailable = workspacesState !== undefined;
+      const templateProblem = reportTemplateProblem(draft.reportTemplate);
 
       const save = async () => {
         const root = draft.reportRoot.trim();
         if (root.length === 0) {
           setNotice({ kind: "error", text: t("rootEmpty") });
+          return;
+        }
+        if (templateProblem !== null) {
+          setNotice({ kind: "error", text: t(templateProblem.key, templateProblem.params) });
           return;
         }
         const numeric = [
@@ -553,6 +586,7 @@ window.__ModuleLoader__.load({
           ["directoryTextChars", draft.directoryTextChars],
           ["gitMaxCommits", draft.gitMaxCommits],
           ["sessionMaxChars", draft.sessionMaxChars],
+          ["sessionMaxSessions", draft.sessionMaxSessions],
         ];
         for (const [key, value] of numeric) {
           if (!Number.isFinite(value) || value < 1 || Math.floor(value) !== value) {
@@ -580,8 +614,11 @@ window.__ModuleLoader__.load({
             directoryMaxImages: Math.floor(draft.directoryMaxImages),
             directoryTextChars: Math.floor(draft.directoryTextChars),
             includeSessionEvidence: draft.includeSessionEvidence === true,
-            sessionIds: draft.sessionIds.slice(),
+            sessionIds: [],
             sessionMaxChars: Math.floor(draft.sessionMaxChars),
+            sessionWorkspaceIds: draft.sessionWorkspaceIds.slice(),
+            sessionMaxSessions: Math.floor(draft.sessionMaxSessions),
+            reportTemplate: draft.reportTemplate.trim(),
           });
           setBaseline(JSON.stringify(draft));
           setNotice({ kind: "ok", text: t("saved") });
@@ -600,6 +637,58 @@ window.__ModuleLoader__.load({
           setNotice(null);
         }
       };
+
+      const sessionCard = h("section", { className: "dr-card" },
+        h("h3", { className: "dr-card-title" }, t("sessionsTitle")),
+        h("p", { className: "dr-hint" }, t("sessionsHint")),
+        h("div", { className: "dr-source" },
+          h(Checkbox, {
+            checked: draft.includeSessionEvidence,
+            disabled: readonly || saving,
+            label: t("sessionsEnable"),
+            onChange: (checked) => update({ includeSessionEvidence: checked }),
+          }),
+          h("p", { className: "dr-hint dr-indent" }, t("sessionNote")),
+          draft.includeSessionEvidence ? h("div", { className: "dr-sub" },
+            !workspacesAvailable
+              ? h("p", { className: "dr-hint" }, t("sessionUnavailable"))
+              : (workspaceList.length > 0
+                  ? h("div", { className: "dr-workspace-list" },
+                      workspaceList.map((workspace) => h("label", {
+                        key: workspace.workspaceId,
+                        className: "dr-check dr-workspace-row",
+                      },
+                        h("input", {
+                          type: "checkbox",
+                          checked: draft.sessionWorkspaceIds.includes(workspace.workspaceId),
+                          disabled: readonly || saving,
+                          onChange: (event) => toggleWorkspace(workspace.workspaceId, event.target.checked),
+                        }),
+                        h("span", { className: "dr-workspace-title" }, workspace.title || workspace.workspaceId),
+                        h("span", { className: "dr-hint dr-workspace-path" }, workspace.path || ""),
+                      )),
+                    )
+                  : h("p", { className: "dr-hint" }, t("sessionNoWorkspaces"))),
+            h("p", { className: "dr-hint" }, t("sessionWorkspaceCount", { n: draft.sessionWorkspaceIds.length })),
+            h("div", { className: "dr-grid" },
+              h(Field, { label: t("sessionMaxChars") },
+                h(NumberInput, {
+                  value: draft.sessionMaxChars,
+                  disabled: readonly || saving,
+                  onChange: (value) => update({ sessionMaxChars: value }),
+                }),
+              ),
+              h(Field, { label: t("sessionMaxSessions") },
+                h(NumberInput, {
+                  value: draft.sessionMaxSessions,
+                  disabled: readonly || saving,
+                  onChange: (value) => update({ sessionMaxSessions: value }),
+                }),
+              ),
+            ),
+          ) : null,
+        ),
+      );
 
       return h("div", { className: "dr-page" },
         h("header", { className: "dr-head" },
@@ -624,6 +713,8 @@ window.__ModuleLoader__.load({
           ),
         ),
 
+        sessionCard,
+
         h("section", { className: "dr-card" },
           h("h3", { className: "dr-card-title" }, t("sourcesTitle")),
           h("p", { className: "dr-hint" }, t("sourcesHint")),
@@ -643,7 +734,7 @@ window.__ModuleLoader__.load({
               h(Field, { label: t("gitAuthor"), hint: t("gitAuthorHint") },
                 h(TextInput, {
                   value: draft.gitAuthor,
-                  placeholder: "57004988@qq.com",
+                  placeholder: "name@example.com",
                   disabled: readonly || saving,
                   onChange: (value) => update({ gitAuthor: value }),
                 }),
@@ -725,75 +816,30 @@ window.__ModuleLoader__.load({
         ),
 
         h("section", { className: "dr-card" },
-          h("h3", { className: "dr-card-title" }, t("sessionsTitle")),
-          h("p", { className: "dr-hint" }, t("sessionsHint")),
-          h("div", { className: "dr-source" },
-            h(Checkbox, {
-              checked: draft.includeSessionEvidence,
-              disabled: readonly || saving,
-              label: t("sessionsEnable"),
-              onChange: (checked) => update({ includeSessionEvidence: checked }),
-            }),
-            h("p", { className: "dr-hint dr-indent" }, t("sessionNote")),
-            draft.includeSessionEvidence ? h("div", { className: "dr-sub" },
-              !sessionListAvailable
-                ? h("p", { className: "dr-hint" }, t("sessionUnavailable"))
-                : h("div", { className: "dr-session-tools" },
-                    h(Field, { label: t("sessionDate"), hint: t("sessionDateHint") },
-                      h("input", {
-                        type: "date",
-                        className: "dr-input dr-date",
-                        value: sessionDate,
-                        disabled: readonly || saving,
-                        onChange: (event) => setSessionDate(event.target.value),
-                      }),
-                    ),
-                    h(Checkbox, {
-                      checked: showAllSessions,
-                      disabled: readonly || saving,
-                      label: t("sessionShowAll"),
-                      onChange: setShowAllSessions,
-                    }),
-                  ),
-              draft.includeSessionEvidence && sessionListAvailable
-                ? (sessionGroups.length > 0
-                    ? sessionGroups.map((group) => h("div", { key: group.key, className: "dr-session-group" },
-                        h("div", { className: "dr-session-ws" }, group.title),
-                        group.rows.map((row) => h("label", { key: row.id, className: "dr-check dr-session-row" },
-                          h("input", {
-                            type: "checkbox",
-                            checked: draft.sessionIds.includes(row.id),
-                            disabled: readonly || saving,
-                            onChange: (event) => toggleSession(row.id, event.target.checked),
-                          }),
-                          h("span", { className: "dr-session-title" }, row.title),
-                          h("span", { className: "dr-hint dr-session-date" }, shortDateTime(row.updatedAt)),
-                        )),
-                      ))
-                    : h("p", { className: "dr-hint" }, t("sessionNone")))
-                : null,
-              draft.includeSessionEvidence && sessionListAvailable
-                ? h("div", { className: "dr-session-actions" },
-                    h("span", { className: "dr-hint" }, t("sessionCount", { n: draft.sessionIds.length })),
-                    h("button", {
-                      type: "button",
-                      className: "dr-btn",
-                      disabled: readonly || saving || draft.sessionIds.length === 0,
-                      onClick: () => update({ sessionIds: [] }),
-                    }, t("sessionClear")),
-                  )
-                : null,
-              draft.includeSessionEvidence ? h(Field, { label: t("sessionMaxChars") },
-                h(NumberInput, {
-                  value: draft.sessionMaxChars,
-                  disabled: readonly || saving,
-                  onChange: (value) => update({ sessionMaxChars: value }),
-                }),
-              ) : null,
-            ) : null,
+          h("h3", { className: "dr-card-title" }, t("templateTitle")),
+          h("p", { className: "dr-hint" }, t("templateHint")),
+          h("textarea", {
+            className: "dr-input dr-template",
+            rows: 8,
+            value: draft.reportTemplate,
+            placeholder: t("templatePlaceholder"),
+            disabled: readonly || saving,
+            spellCheck: false,
+            onChange: (event) => update({ reportTemplate: event.target.value }),
+          }),
+          templateProblem === null ? null : h("p", { className: "dr-error" }, t(templateProblem.key, templateProblem.params)),
+          h("div", { className: "dr-actions dr-template-actions" },
+            h("button", {
+              type: "button", className: "dr-btn",
+              disabled: readonly || saving || draft.reportTemplate.trim() === DEFAULT_REPORT_TEMPLATE,
+              onClick: () => update({ reportTemplate: DEFAULT_REPORT_TEMPLATE }),
+            }, t("templateReset")),
+          ),
+          draft.reportTemplate.trim().length === 0 ? null : h("div", { className: "dr-template-preview-wrap" },
+            h("p", { className: "dr-hint" }, t("templatePreview")),
+            h("pre", { className: "dr-template-preview" }, renderTemplatePreview(draft.reportTemplate)),
           ),
         ),
-
         notice === null ? null : h("p", { className: notice.kind === "ok" ? "dr-ok" : "dr-error" }, notice.text),
 
         h("footer", { className: "dr-foot" },
@@ -855,14 +901,14 @@ window.__ModuleLoader__.load({
 .dr-ok{margin:0;color:var(--dsw-alias-state-success-primary,#4ade80);font-size:12px}
 .dr-list{display:flex;flex-direction:column;gap:8px}
 .dr-list .dr-row{align-items:center}
-.dr-session-tools{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.dr-date{max-width:190px}
-.dr-session-group{border-top:1px dashed var(--dsw-alias-border-l2,#ffffff1f);padding-top:8px;display:flex;flex-direction:column;gap:4px}
-.dr-session-ws{font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary,#cbd0d8)}
-.dr-session-row{align-items:flex-start;gap:8px;cursor:pointer}
-.dr-session-title{flex:1;min-width:0;overflow-wrap:anywhere}
-.dr-session-date{white-space:nowrap;font-size:11px}
-.dr-session-actions{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.dr-workspace-list{display:flex;flex-direction:column;gap:8px;max-height:280px;overflow:auto}
+.dr-workspace-row{display:flex;align-items:flex-start;gap:8px;cursor:pointer}
+.dr-workspace-title{font-weight:600;white-space:nowrap}
+.dr-workspace-path{flex:1;min-width:0;overflow-wrap:anywhere;font-size:11px}
+.dr-template{width:100%;min-height:150px;box-sizing:border-box;resize:vertical;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;line-height:1.5}
+.dr-template-actions{justify-content:flex-end}
+.dr-template-preview-wrap{border-top:1px dashed var(--dsw-alias-border-l2,#ffffff1f);padding-top:8px}
+.dr-template-preview{margin:6px 0 0;padding:10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2,#17181a);border:1px solid var(--dsw-alias-border-l2,#ffffff1f);white-space:pre-wrap;font-size:12px;line-height:1.5;overflow:auto}
 `;
       document.head.appendChild(style);
       return () => { style.remove(); };

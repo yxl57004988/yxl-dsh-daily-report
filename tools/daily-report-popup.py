@@ -2,9 +2,7 @@
 # -*- coding: utf-8 -*-
 """日报确认弹窗 —— 工作日定时弹出，人工确认后落盘。
 
-替代原来「计划任务 → 拉起 Kilo TUI → AI 预览 → 人工确认 → 提交」这条链
-（见 .kilo/plans/ext/日报定时提交-v1.1.0-*.md 与 .kilo/scripts/submit-daily-report.ps1）。
-本脚本**不依赖 Kilo、不依赖 DSH**，也不需要模型在场。
+本脚本**不依赖 DSH**，也不需要模型在场；只做弹窗壳。
 
 分工（刻意如此）
     本文件只做「壳」：收集输入、显示回执。
@@ -14,7 +12,8 @@
 用法
     python daily-report-popup.py [--date yyyy-mm-dd] [--root <日报根目录>] [--check]
     --check   只读校验：跑一遍 outline 并打印摘要后退出（不弹窗），用于自检与排错
-    环境变量 DSH_DAILY_REPORT_ROOT 与 --root 同义（--root 优先）
+    环境变量 DSH_DAILY_REPORT_ROOT 与 --root 同义（--root 优先）；
+    都没有时由 cli.js 读取本地配置的 reportRoot（没有默认目录，未配置会报错）
 
 退出码
     0  已保存
@@ -38,10 +37,6 @@ from pathlib import Path
 #: 本文件位于 <插件>/tools/，插件根是上一级。
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 CLI = PLUGIN_ROOT / "lib" / "cli.js"
-
-#: 与 src/config.ts 的 DEFAULT_REPORT_ROOT 保持一致（这里只是兜底，
-#: 正常路径由 cli.js 解析 --root / 环境变量 / 默认值）。
-DEFAULT_ROOT = r"D:\www\xt-api\.kilo\daily_reports"
 
 #: 单条字数提示阈值（与 src/config.ts 的 itemSoftChars 一致，仅用于状态栏提示）。
 SOFT_CHARS = 60
@@ -379,7 +374,7 @@ def check_mode(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="日报确认弹窗（校验与落盘回调 lib/cli.js）")
     parser.add_argument("--date", help="日报日期 yyyy-mm-dd，默认今天")
-    parser.add_argument("--root", help="日报根目录，默认取 DSH_DAILY_REPORT_ROOT 或内置默认值")
+    parser.add_argument("--root", help="日报根目录；未指定时取 DSH_DAILY_REPORT_ROOT 或本地配置里的 reportRoot（没有默认值）")
     parser.add_argument("--check", action="store_true", help="只读自检，不弹窗")
     parser.add_argument("--no-draft", action="store_true", help="打开时不生成 AI 草稿（只用承继项预填）")
     args = parser.parse_args()

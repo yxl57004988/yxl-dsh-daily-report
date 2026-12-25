@@ -18,17 +18,31 @@ import z from '@deepseek-ai/schemastery'
  */
 
 /**
- * 日报根目录的缺省值。
- *
- * 与参考实现（Kilo 插件）落点一致：那是它用 `resolve(__dirname, '..', '..', 'daily_reports')`
- * 反推出来的位置，本机已积累 2026-06 起的全部历史日报。改这里等于给日报搬家。
+ * 日报根目录默认值：没有默认值，必须由用户在 设置 → 日报（或配置文件 / CLI 参数）里指定。
+ * 保留这个导出名（值为空串）只为兼容旧的引用方；空串时日报工具会提示并终止。
  */
-// 迁移到 yxl-dsh-daily-report 后重建一次：让共享 chunk 的文件名也换新，
-// 避免运行中的 DSH 进程 Node ESM 缓存住旧的模块解析失败（2026-12-25）。
-export const DEFAULT_REPORT_ROOT = 'D:\\www\\xt-api\\.kilo\\daily_reports'
+export const DEFAULT_REPORT_ROOT = ''
+
+/** 未配置日报目录时给用户/模型的统一提示。 */
+export const REPORT_ROOT_MISSING_ERROR =
+  '未配置日报目录，已终止本次操作：请先到「设置 → 日报 → 日报目录」选择或填写目录，再重试（本次没有读取或写入任何日报文件）。'
 
 /** 插件包名，与 package.json 的 name 一致。 */
 export const PLUGIN_PACKAGE_NAME = 'yxl-dsh-daily-report'
+
+/**
+ * 默认日报格式模板（设置页会直接填入这个值，可继续修改）。
+ *
+ * 保持与内置的两段式口径一致：第一段用上一份日报的真实日期，
+ * 第二段是当天待办；`{{previousItems}}` / `{{items}}` 各自单独成行。
+ */
+export const DEFAULT_REPORT_TEMPLATE = [
+  '{{previousDate}}（昨日进度）',
+  '{{previousItems}}',
+  '',
+  '{{date}}（今日待办）',
+  '{{items}}',
+].join('\n')
 
 /** 默认的大模型服务地址（OpenAI 兼容的 chat completions 端点）。 */
 export const DEFAULT_LLM_BASE_URL = 'https://api.deepseek.com/v1'
@@ -55,7 +69,7 @@ export interface LlmOptions {
 }
 
 export const Config = z.object({
-  /** 日报根目录；其下按 `{yyyy-mm}` 建子目录。 */
+  /** 日报根目录（没有默认值，必须配置）；其下按 `{yyyy-mm}` 建子目录。 */
   reportRoot: z.string().default(DEFAULT_REPORT_ROOT).volatile(),
   /**
    * 单条建议上限（字数）。超过仍写入，只在返回值里提示精简。
@@ -70,8 +84,8 @@ export const Config = z.object({
   /**
    * 取当天 git 提交作为日报「证据」的仓库目录。
    *
-   * 留空则按 `reportRoot` 反推（`<工作区>\.kilo\daily_reports` 的祖父目录，
-   * 通常就是仓库根）。**不会**把提交原文写进日报——它是模型归纳条目的依据，
+   * 留空则按 `reportRoot` 反推（上两级目录，通常就是仓库根）。
+   * **不会**把提交原文写进日报——它是模型归纳条目的依据，
    * 而日报明确禁止分支名/文件路径这类技术细节。
    */
   gitRepo: z.string().default('').volatile(),
@@ -119,6 +133,15 @@ export const Config = z.object({
   sessionIds: z.array(z.string()).default([]).volatile(),
   /** 每个会话最多摘录多少字符。 */
   sessionMaxChars: z.number().default(3000).volatile(),
+  /** 勾选的工作区 id：自动取这些工作区在目标日期有消息的会话（不需要逐会话勾选）。 */
+  sessionWorkspaceIds: z.array(z.string()).default([]).volatile(),
+  /** 一次最多纳入多少个会话。 */
+  sessionMaxSessions: z.number().default(8).volatile(),
+  /**
+   * 日报格式模板（占位符文本），默认是标准两段式模板。
+   * 模板只管排版外壳；条目行仍须符合 `序号.【模块】-【事项】-【进度%，备注】` 的强校验。
+   */
+  reportTemplate: z.string().default(DEFAULT_REPORT_TEMPLATE).volatile(),
   /**
    * 大模型调用配置（草稿生成用）。
    *
@@ -202,6 +225,12 @@ export interface DailyOptions {
   sessionIds: string[]
   /** 每个会话最多摘录多少字符。 */
   sessionMaxChars: number
+  /** 勾选的工作区 id（自动取目标日期有消息的会话）。 */
+  sessionWorkspaceIds: string[]
+  /** 一次最多纳入多少个会话。 */
+  sessionMaxSessions: number
+  /** 日报格式模板（默认值为标准两段式模板）。 */
+  reportTemplate: string
   /** 大模型调用配置。 */
   llm: LlmOptions
 }
@@ -233,6 +262,9 @@ export interface FileConfig {
   includeSessionEvidence?: boolean
   sessionIds?: string[]
   sessionMaxChars?: number
+  sessionWorkspaceIds?: string[]
+  sessionMaxSessions?: number
+  reportTemplate?: string
   llm?: Partial<LlmOptions>
 }
 
@@ -422,9 +454,22 @@ export function resolveDailyConfig(config: DailyConfigInput | undefined): DailyO
     readConfigValue<unknown>(config?.sessionMaxChars) ?? file.sessionMaxChars,
     3000,
   )
+  const sessionWorkspaceIds = stringList(
+    readConfigValue<unknown>(config?.sessionWorkspaceIds) ?? file.sessionWorkspaceIds,
+  )
+  const sessionMaxSessions = positiveInt(
+    readConfigValue<unknown>(config?.sessionMaxSessions) ?? file.sessionMaxSessions,
+    8,
+  )
+  const rawReportTemplate = readConfigValue<unknown>(config?.reportTemplate) ?? file.reportTemplate
+  const normalizedTemplate = typeof rawReportTemplate === 'string'
+    ? rawReportTemplate.replace(/\r\n/g, '\n').trim()
+    : ''
+  const reportTemplate = normalizedTemplate.length > 0 ? normalizedTemplate : DEFAULT_REPORT_TEMPLATE
 
   return {
-    reportRoot: trimmedRoot.length > 0 ? trimmedRoot : DEFAULT_REPORT_ROOT,
+    // 没有默认目录：空串交给调用方提示「未配置日报目录」并终止，绝不偷偷写相对路径。
+    reportRoot: trimmedRoot,
     itemSoftChars,
     inlinePendingItems: readConfigValue<boolean>(config?.inlinePendingItems) !== false,
     gitRepo,
@@ -446,6 +491,9 @@ export function resolveDailyConfig(config: DailyConfigInput | undefined): DailyO
     includeSessionEvidence,
     sessionIds,
     sessionMaxChars,
+    sessionWorkspaceIds,
+    sessionMaxSessions,
+    reportTemplate,
     llm: resolveLlmConfig(config),
   }
 }
@@ -477,6 +525,9 @@ export interface SharedSettings {
   includeSessionEvidence: boolean
   sessionIds: string[]
   sessionMaxChars: number
+  sessionWorkspaceIds: string[]
+  sessionMaxSessions: number
+  reportTemplate: string
 }
 
 /** 从生效配置里取出要镜像给 CLI 的字段。 */
@@ -501,6 +552,9 @@ export function sharedSettings(options: DailyOptions): SharedSettings {
     includeSessionEvidence: options.includeSessionEvidence,
     sessionIds: options.sessionIds,
     sessionMaxChars: options.sessionMaxChars,
+    sessionWorkspaceIds: options.sessionWorkspaceIds,
+    sessionMaxSessions: options.sessionMaxSessions,
+    reportTemplate: options.reportTemplate,
   }
 }
 

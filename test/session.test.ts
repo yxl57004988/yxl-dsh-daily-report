@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   collectSessionEvidence,
+  collectWorkspaceSessionEvidence,
   renderSessionEvidence,
   sessionBlockText,
 } from '../src/session.js'
@@ -51,6 +52,8 @@ describe('会话证据（DSH 会话）', () => {
           { type: 'user/message', time: at(PREVIOUS, '10:00'), data: { content: [{ type: 'text', text: '昨天的旧消息' }] } },
           { type: 'user/message', time: at(DAY, '09:01'), data: { content: [{ type: 'text', text: '帮我修导出' }] } },
           { type: 'user/message', time: at(DAY, '09:02'), data: { content: [{ type: 'text', text: '<system-reminder>环境注入的提醒不算工作内容</system-reminder>' }] } },
+          { type: 'user/message', time: at(DAY, '09:03'), data: { content: [{ type: 'text', text: 'Current runtime context. This snapshot supersedes earlier snapshots.' }] } },
+          { type: 'user/message', time: at(DAY, '09:04'), data: { content: [{ type: 'text', text: 'Time sampled while preparing turn 1, step 1: 2026-12-25T09:00:00+08:00' }] } },
           { type: 'assistant/message', time: at(DAY, '09:05'), data: { message: { content: [{ type: 'text', text: '已修复导出并补了测试' }] } } },
           { type: 'tool/result', time: at(DAY, '09:06'), data: { content: '工具结果不该被当作消息' } },
         ],
@@ -144,5 +147,67 @@ describe('会话证据（DSH 会话）', () => {
 
   it('sessionBlockText：没有勾选会话时返回空串', async () => {
     expect(await sessionBlockText(undefined, { sessionIds: [], date: DAY, maxChars: 3000 })).toBe('')
+  })
+
+  it('按工作区自动选会话：只取选中工作区、排除 subagent、只留有目标日期消息的会话', async () => {
+    const persistence = fakePersistence({
+      's-a': { title: '工作区A当天会话', events: [{ type: 'user/message', time: at(DAY, '09:00'), data: { content: 'A 当天工作' } }] },
+      's-b': { title: '工作区A旧会话当天续聊', events: [{ type: 'user/message', time: at(DAY, '10:00'), data: { content: 'B 当天也聊了' } }] },
+      's-sub': { title: '子代理', events: [{ type: 'user/message', time: at(DAY, '09:30'), data: { content: '子代理内容' } }] },
+      's-other': { title: '其他工作区', events: [{ type: 'user/message', time: at(DAY, '11:00'), data: { content: '不应出现' } }] },
+    })
+    const registry = {
+      list: () => [
+        {
+          id: 'w-a',
+          title: '工作区A',
+          path: 'D:\\a',
+          sessionIds: ['s-a', 's-b', 's-sub'],
+          getSessionHeaders: () => [
+            { id: 's-a', createdAt: at(PREVIOUS, '08:00') },
+            { id: 's-b', createdAt: at(PREVIOUS, '08:00') },
+            { id: 's-sub', createdAt: at(PREVIOUS, '08:00'), origin: 'subagent' },
+          ],
+        },
+        {
+          id: 'w-b',
+          title: '工作区B',
+          path: 'D:\\b',
+          sessionIds: ['s-other'],
+          getSessionHeaders: () => [{ id: 's-other', createdAt: at(PREVIOUS, '08:00') }],
+        },
+      ],
+    }
+    const evidences = await collectWorkspaceSessionEvidence(registry, persistence, {
+      workspaceIds: ['w-a'], date: DAY, maxChars: 3000, maxSessions: 8,
+    })
+    expect(evidences.map((evidence) => evidence.sessionId)).toEqual(['s-a', 's-b'])
+    expect(JSON.stringify(evidences)).not.toContain('子代理内容')
+    expect(JSON.stringify(evidences)).not.toContain('不应出现')
+    // 该工作区有消息的会话被纳入；标题也随之带上。
+    expect(evidences[0]?.title).toBe('工作区A当天会话')
+  })
+
+  it('按工作区自动选会话：maxSessions 限制数量；空选择或缺少 registry 返回空数组', async () => {
+    const persistence = fakePersistence({
+      's-1': { events: [{ type: 'user/message', time: at(DAY, '09:00'), data: { content: '一' } }] },
+      's-2': { events: [{ type: 'user/message', time: at(DAY, '09:01'), data: { content: '二' } }] },
+    })
+    const registry = {
+      list: () => [{
+        id: 'w-a', title: 'A', sessionIds: ['s-1', 's-2'],
+        getSessionHeaders: () => [{ id: 's-1' }, { id: 's-2' }],
+      }],
+    }
+    const limited = await collectWorkspaceSessionEvidence(registry, persistence, {
+      workspaceIds: ['w-a'], date: DAY, maxChars: 3000, maxSessions: 1,
+    })
+    expect(limited.map((evidence) => evidence.sessionId)).toEqual(['s-1'])
+    expect(await collectWorkspaceSessionEvidence(registry, persistence, {
+      workspaceIds: ['w-none'], date: DAY, maxChars: 3000, maxSessions: 8,
+    })).toEqual([])
+    expect(await collectWorkspaceSessionEvidence(undefined, persistence, {
+      workspaceIds: ['w-a'], date: DAY, maxChars: 3000, maxSessions: 8,
+    })).toEqual([])
   })
 })

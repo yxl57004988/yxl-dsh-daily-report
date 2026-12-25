@@ -1,12 +1,10 @@
 /**
  * Host 半边：把「每日日报」的写入与格式强校验做成 DSH 的工具。
  *
- * 移植自参考实现 `D:\www\xt-api\.kilo\plugin\tools\daily-report.tool.ts`（Kilo 插件）。
- * 与参考实现的差异：
+ * 设计要点：
  *
- *   1. **根目录可配置**：参考实现用 `resolve(__dirname, '..', '..', 'daily_reports')`
- *      从插件目录反推，插件一挪窝就写错地方；这里改为 `config.reportRoot`，
- *      缺省仍落在同一个 `D:\www\xt-api\.kilo\daily_reports`，历史日报不断档。
+ *   1. **根目录必须配置**：用 `config.reportRoot`，可在设置页选择/填写；
+ *      没有默认值，未配置时工具直接提示并终止，不会读写任何日报文件。
  *   2. **标题行必补**：只在正文自身没有标题行时补一行 `{日期}（今日待办）` 打头，
  *      保证每个写入块都能自证属于哪一段。
  *   3. **失败走抛错**：`execute` 的契约是"只返回 canonical JSON 值"，把 `❌ …`
@@ -23,9 +21,17 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { Config, mirrorSharedSettings, resolveDailyConfig, type DailyConfigInput, type DailyOptions, type PluginConfig } from './config.js'
+import {
+  Config,
+  REPORT_ROOT_MISSING_ERROR,
+  mirrorSharedSettings,
+  resolveDailyConfig,
+  type DailyConfigInput,
+  type DailyOptions,
+  type PluginConfig,
+} from './config.js'
 import { collectDirectoryEvidenceList, directoryDirList, renderDirectoryEvidence } from './directory.js'
-import { sessionBlockText } from './session.js'
+import { collectWorkspaceSessionEvidence, renderSessionEvidence } from './session.js'
 import {
   DATE_RE,
   collectGitEvidences,
@@ -45,6 +51,7 @@ import {
   renderGitEvidences,
   softWarnings,
   today,
+  validateReportTemplate,
   writeReport,
   type DailyLint,
 } from './daily.js'
@@ -165,16 +172,22 @@ export async function directoryBlock(options: DailyOptions, date: string): Promi
  */
 export async function sessionBlock(ctx: Context, options: DailyOptions, date: string): Promise<string> {
   if (!options.includeSessionEvidence) return ''
-  if (options.sessionIds.length === 0) {
-    return '\n\n💬 会话素材：已启用但还没有勾选会话（到 设置 → 日报 里勾选）'
+  if (options.sessionWorkspaceIds.length === 0) {
+    return '\n\n💬 会话素材：已启用但还没有勾选工作区（到 设置 → 日报 里勾选）'
   }
   const getter = (ctx as unknown as { get?: (name: string) => unknown }).get
-  const service = typeof getter === 'function' ? getter.call(ctx, 'sessionPersistence') : undefined
-  return await sessionBlockText(service, {
-    sessionIds: options.sessionIds,
+  const sessionPersistence = typeof getter === 'function' ? getter.call(ctx, 'sessionPersistence') : undefined
+  const workspaceRegistry = typeof getter === 'function' ? getter.call(ctx, 'workspaceRegistry') : undefined
+  const evidences = await collectWorkspaceSessionEvidence(workspaceRegistry, sessionPersistence, {
+    workspaceIds: options.sessionWorkspaceIds,
     date,
     maxChars: options.sessionMaxChars,
+    maxSessions: options.sessionMaxSessions,
   })
+  if (evidences.length === 0) {
+    return `\n\n💬 会话素材：所选工作区在 ${date} 没有可用的会话消息`
+  }
+  return `\n\n${renderSessionEvidence(evidences, date)}`
 }
 
 /**
@@ -188,10 +201,8 @@ export { nextWorkdayOf as nextWorkday, previousWorkdayOf }
 /**
  * 生成注册进系统提示的「日报口径」。
  *
- * 为什么要这段提示而不是只靠工具描述：参考实现（Kilo）把口径写在
- * `.kilo/agent/daily-report.md` + `.kilo/command/submit-daily-report.md` 里，
- * 由项目配置引用；DSH 侧没有等价的"项目提示词文件"，所以口径随插件走——
- * 装上插件，模型就知道该怎么写日报，不需要额外配置。
+ * 为什么要这段提示而不是只靠工具描述：DSH 没有等价的"项目提示词文件"，
+ * 所以口径随插件走——装上插件，模型就知道该怎么写日报，不需要额外配置。
  *
  * 文本里的日期用**运行时求值**（而不是写死样例日期）：写死的日期过几天就会
  * 把模型带偏。
@@ -201,23 +212,32 @@ export { nextWorkdayOf as nextWorkday, previousWorkdayOf }
 export function guidanceText(options: DailyOptions, now: Date = new Date()): string {
   const current = today(now)
   const previousWorkday = previousWorkdayOf(current.date)
+  const configured = options.reportRoot.length > 0
 
   return [
     '## 每日日报',
     '',
-    `本机装了 yxl-dsh-daily-report 插件：日报落盘在 \`${options.reportRoot}\\{yyyy-mm}\\{yyyy-mm-dd}-日报.txt\`，` +
-    '由 `daily_report` 工具写入。用户说「写日报 / 日报 / 提交日报」时按下面口径走。',
+    ...(configured
+      ? [
+          `本机装了 yxl-dsh-daily-report 插件：日报落盘在 \`${options.reportRoot}\\{yyyy-mm}\\{yyyy-mm-dd}-日报.txt\`，` +
+          '由 `daily_report` 工具写入。用户说「写日报 / 日报 / 提交日报」时按下面口径走。',
+        ]
+      : [
+          '本机装了 yxl-dsh-daily-report 插件，但**当前尚未配置日报目录**。',
+          '用户要求写日报时，请直接提示用户先到「设置 → 日报 → 日报目录」选择或填写目录；' +
+          '在配置好之前不要调用 `daily_report`（调用会报错并终止，不会读写任何文件）。',
+        ]),
     '',
     '### 先取证，再落笔',
     '1. **先不带 `content` 调一次 `daily_report`**：这是取证模式，**不写任何文件**，回执带回——',
     '   - 上一份日报里**未完成**的条目（承继清单）；',
+    ...(options.includeSessionEvidence
+      ? [`   - DSH 会话素材：已启用（勾选了 ${options.sessionWorkspaceIds.length} 个工作区；自动取目标日期有消息的会话）。`]
+      : []),
     '   - 当天 git 提交（时间、标题、改动集中在哪些模块）。',
     '   不要自己拼 `git log` 命令，回执里的已经按日期过滤、按作者归纳好。',
     ...(options.includeDirectoryEvidence
       ? [`   - 目录素材：已启用（${directoryDirList(options).join('、') || '未选择目录'}），回执里带当日新建/修改的文本摘录与图片描述。`]
-      : []),
-    ...(options.includeSessionEvidence
-      ? [`   - 会话素材：已启用（勾选了 ${options.sessionIds.length} 个 DSH 会话，按目标日期的消息时间筛选）。`]
       : []),
     '2. 把证据归纳成条目：**模块 + 做了什么 + 结果 + <进度% 备注>**。',
     '   参考本机在用的写法：`1.【模块】-【事项】-【进度%，备注】`。',
@@ -241,6 +261,17 @@ export function guidanceText(options: DailyOptions, now: Date = new Date()): str
     '「【报表】-【现金流预测明细导出文件名按格子命名】-【100%】」。',
     '单条只写「模块 + 做了什么 + 结果」，除进度与必要备注（PR 号、待办状态）外不超过 ' +
     `${options.itemSoftChars} 字；硬上限 120 字，超了工具会**拒绝写入**。`,
+    ...(options.reportTemplate.length > 0
+      ? [
+          '',
+          '### 日报格式模板（设置 → 日报 可改，必须遵守）',
+          '```text',
+          options.reportTemplate,
+          '```',
+          '占位符：{{date}} {{weekday}} {{previousDate}} {{previousItems}} {{newItems}} {{items}}；',
+          '请把占位符替换成实际内容。模板只管排版，条目行仍必须满足上面的硬性约束。',
+        ]
+      : []),
     '',
     '### 先预览、后落盘',
     '把要写的完整正文（两段）展示给用户确认，得到明确同意后再调 `daily_report` 写入；',
@@ -315,17 +346,20 @@ export function pendingHint(reportRoot: string, enabled: boolean, beforeDate?: s
  * @param options - 生效配置。
  * @param workDate - 目标日期。
  * @param weekday - 目标日期是今天时给中文星期，否则空串。
- * @param extraBlock - 已渲染的额外证据块（例如目录素材），原样附在回执末尾。
+ * @param directoryBlock - 已渲染的目录素材证据块（放在 git 之后）。
+ * @param sessionBlock - 已渲染的 DSH 会话证据块（放在最前面，用户要求会话优先）。
  * @returns 多行文本。
  */
 export function renderEvidence(
   options: DailyOptions,
   workDate: { date: string; month: string },
   weekday: string,
-  extraBlock = '',
+  directoryBlock = '',
+  sessionBlock = '',
 ): string {
-  const { file } = reportPaths(options.reportRoot, workDate)
-  const pending = pendingHint(options.reportRoot, options.inlinePendingItems, workDate.date)
+  const reportRoot = requireReportRoot(options)
+  const { file } = reportPaths(reportRoot, workDate)
+  const pending = pendingHint(reportRoot, options.inlinePendingItems, workDate.date)
   const git = options.includeGitEvidence ? gitBlock(options, workDate.date) : ''
 
   const tail = readReportTail(file)
@@ -333,7 +367,7 @@ export function renderEvidence(
   // 第一段标题要用**上一份日报的真实日期**，不是"上一个工作日"。
   // 实测踩过：10-07 那天根本没有日报，若按"上一工作日"算，10-08 那份的标题会写成
   // `2026-10-07（昨日进度）`——凭空的日期，而正确写法是它真正的来源日 `2026-09-30`。
-  const outline = reportOutline(options.reportRoot, workDate, { git: undefined })
+  const outline = reportOutline(reportRoot, workDate, { git: undefined })
   const previousDate = DATE_RE.exec(outline.previousTitle ?? '')?.[0]
   const headingDate = previousDate ?? previousWorkdayOf(workDate.date)
 
@@ -351,9 +385,20 @@ export function renderEvidence(
     `- 下一步：按下面的证据组织「${headingDate}（昨日进度）」+「${workDate.date}（今日待办）」两段，` +
     '把完整正文展示给用户确认后，再用 `content` 调一次本工具写入。' +
     pending +
+    sessionBlock +
     git +
-    extraBlock
+    directoryBlock
   )
+}
+
+/**
+ * 返回已配置的日报根目录；为空时抛出明确提示并终止当前工具调用。
+ * @param options - 生效配置。
+ * @returns 非空的日报根目录。
+ */
+export function requireReportRoot(options: DailyOptions): string {
+  if (options.reportRoot.length > 0) return options.reportRoot
+  throw new Error(REPORT_ROOT_MISSING_ERROR)
 }
 
 /**
@@ -400,10 +445,12 @@ export function apply(ctx: Context, config: DailyConfigInput | undefined): void 
   ctx.tools.register(defineTool({
     name: 'daily_report',
     description:
-      '写入每日日报到 {reportRoot}/{yyyy-mm}/{yyyy-mm-dd}-日报.txt。' +
+      '写入每日日报到 {reportRoot}/{yyyy-mm}/{yyyy-mm-dd}-日报.txt（**必须先到 设置 → 日报 配置日报目录**；' +
+      '没有默认目录，未配置时调用会报错并终止，不会写任何文件）。' +
       '【两种用法】（A）**不传 content**：只取证不写盘，回执带回上一份日报的未完成条目（须承继）' +
       '与当天 git 提交（含改动集中的模块）——先取证再落笔，不要让模型自己拼 git 命令；' +
-      '参考来源可在 设置 → 日报 里勾选：Git（可多仓库 / 指定作者）、目录素材（可多目录）、DSH 会话（多工作区勾选，支持历史日期）；' +
+      '参考来源可在 设置 → 日报 里选择：DSH 会话（勾选多个工作区即可，按 work_date 自动筛选当天会话）、' +
+      'Git（可多仓库 / 指定作者）、目录素材（可多目录）；还支持自定义日报模板（reportTemplate）；' +
       '（B）传 content：校验后写入。' +
       '【另有机器出稿】需要不经对话直接出稿时，跑 `node lib/cli.js draft`（取证件 + 调大模型归纳，' +
       '加 --save 直接落盘）；定时弹窗打开时也会自动生成一次并预填，人工改完确认。' +
@@ -446,6 +493,8 @@ export function apply(ctx: Context, config: DailyConfigInput | undefined): void 
     },
     async execute(args) {
       const options = readOptions()
+      // 没有配置日报目录时不进入任何流程（取证/写盘都不做）：直接给出明确提示并终止。
+      requireReportRoot(options)
       // 参数在校验层是「lossless-JSON」，类型上并不保证是 string（模型可能传数字）。
       // 所以取用前一律走 coerce，而不是直接 `.trim()`——否则一个数字参数就崩在
       // 工具内部，模型只看到一句难懂的异常。
@@ -466,12 +515,19 @@ export function apply(ctx: Context, config: DailyConfigInput | undefined): void 
       if (content.length === 0) {
         const directory = await directoryBlock(options, workDate.date)
         const session = await sessionBlock(ctx, options, workDate.date)
-        return renderEvidence(options, workDate, weekday, directory + session)
+        return renderEvidence(options, workDate, weekday, directory, session)
+      }
+
+      if (options.reportTemplate.length > 0) {
+        const templateError = validateReportTemplate(options.reportTemplate)
+        if (templateError !== undefined) {
+          throw new Error(`自定义日报模板不合法：${templateError}（到 设置 → 日报 里修正）`)
+        }
       }
 
       const { body, autoTitled } = ensureTitle(content, workDate.date)
 
-      const lint: DailyLint = lintDailyContent(body)
+      const lint: DailyLint = lintDailyContent(body, options.reportTemplate)
       if (lint.errors.length > 0) {
         throw new Error(
           '日报未写入：以下条目不符合「简短直观」强约束，请精简后重试\n' +
@@ -500,6 +556,9 @@ export function apply(ctx: Context, config: DailyConfigInput | undefined): void 
     ctx.systemPrompt.section({
       name: DAILY_REPORT_SECTION,
       order: DAILY_REPORT_SECTION_ORDER,
+      // 自定义日报模板里会原样出现 {{date}} / {{items}} 这类占位符；
+      // 不能让 systemPrompt 的变量插值把 {{previousDate}} 当成非法变量。
+      interpolate: false,
       // 传函数而不是字符串：日期、reportRoot、来源开关都随每次组装取最新值。
       text: () => guidanceText(readOptions()),
     })
@@ -529,11 +588,11 @@ export function apply(ctx: Context, config: DailyConfigInput | undefined): void 
 
   ctx.effect(() => {
     console.log(
-      `[daily-report] loaded (root: ${options.reportRoot}, soft: ${options.itemSoftChars} 字,` +
+      `[daily-report] loaded (root: ${options.reportRoot || '(未配置日报目录)'}, soft: ${options.itemSoftChars} 字,` +
       ` pending hint: ${options.inlinePendingItems ? 'on' : 'off'},` +
       ` git evidence: ${options.includeGitEvidence ? 'on' : 'off'},` +
       ` directory evidence: ${options.includeDirectoryEvidence ? `on (${directoryDirList(options).join(', ') || '未选择目录'})` : 'off'},` +
-      ` session evidence: ${options.includeSessionEvidence ? `on (${options.sessionIds.length} 个会话)` : 'off'},` +
+      ` session evidence: ${options.includeSessionEvidence ? `on (${options.sessionWorkspaceIds.length} 个工作区)` : 'off'},` +
       ` prompt guidance: ${options.includePromptGuidance ? 'on' : 'off'})`,
     )
     return () => {

@@ -15,12 +15,10 @@ import { Context } from "@deepseek-ai/cordis";
  * 模型/baseUrl/apiKey 这类部署相关的键放那里，改它不需要动 profile。
  */
 /**
- * 日报根目录的缺省值。
- *
- * 与参考实现（Kilo 插件）落点一致：那是它用 `resolve(__dirname, '..', '..', 'daily_reports')`
- * 反推出来的位置，本机已积累 2026-06 起的全部历史日报。改这里等于给日报搬家。
+ * 日报根目录默认值：没有默认值，必须由用户在 设置 → 日报（或配置文件 / CLI 参数）里指定。
+ * 保留这个导出名（值为空串）只为兼容旧的引用方；空串时日报工具会提示并终止。
  */
-export declare const DEFAULT_REPORT_ROOT = "D:\\www\\xt-api\\.kilo\\daily_reports";
+export declare const DEFAULT_REPORT_ROOT = "";
 /** 大模型调用配置（草稿生成用）。 */
 interface LlmOptions {
   /** API key；空串表示未配置（此时 `draft` 会明确报错而不是瞎调）。 */
@@ -39,7 +37,7 @@ interface LlmOptions {
   language: string;
 }
 export declare const Config: z<Schemastery.ObjectS<NoInfer<{
-  /** 日报根目录；其下按 `{yyyy-mm}` 建子目录。 */
+  /** 日报根目录（没有默认值，必须配置）；其下按 `{yyyy-mm}` 建子目录。 */
   reportRoot: z<string, string, "volatile-defined">;
   /**
    * 单条建议上限（字数）。超过仍写入，只在返回值里提示精简。
@@ -54,8 +52,8 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
   /**
    * 取当天 git 提交作为日报「证据」的仓库目录。
    *
-   * 留空则按 `reportRoot` 反推（`<工作区>\.kilo\daily_reports` 的祖父目录，
-   * 通常就是仓库根）。**不会**把提交原文写进日报——它是模型归纳条目的依据，
+   * 留空则按 `reportRoot` 反推（上两级目录，通常就是仓库根）。
+   * **不会**把提交原文写进日报——它是模型归纳条目的依据，
    * 而日报明确禁止分支名/文件路径这类技术细节。
    */
   gitRepo: z<string, string, "volatile-defined">;
@@ -103,6 +101,15 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
   sessionIds: z<NoInfer<string[]>, NoInfer<string[]>, "volatile-defined">;
   /** 每个会话最多摘录多少字符。 */
   sessionMaxChars: z<number, number, "volatile-defined">;
+  /** 勾选的工作区 id：自动取这些工作区在目标日期有消息的会话（不需要逐会话勾选）。 */
+  sessionWorkspaceIds: z<NoInfer<string[]>, NoInfer<string[]>, "volatile-defined">;
+  /** 一次最多纳入多少个会话。 */
+  sessionMaxSessions: z<number, number, "volatile-defined">;
+  /**
+   * 日报格式模板（占位符文本），默认是标准两段式模板。
+   * 模板只管排版外壳；条目行仍须符合 `序号.【模块】-【事项】-【进度%，备注】` 的强校验。
+   */
+  reportTemplate: z<string, string, "volatile-defined">;
   /**
    * 大模型调用配置（草稿生成用）。
    *
@@ -141,7 +148,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     language: z<string, string, "defined">;
   }>>, "plain">;
 }>>, Schemastery.ObjectT<NoInfer<{
-  /** 日报根目录；其下按 `{yyyy-mm}` 建子目录。 */
+  /** 日报根目录（没有默认值，必须配置）；其下按 `{yyyy-mm}` 建子目录。 */
   reportRoot: z<string, string, "volatile-defined">;
   /**
    * 单条建议上限（字数）。超过仍写入，只在返回值里提示精简。
@@ -156,8 +163,8 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
   /**
    * 取当天 git 提交作为日报「证据」的仓库目录。
    *
-   * 留空则按 `reportRoot` 反推（`<工作区>\.kilo\daily_reports` 的祖父目录，
-   * 通常就是仓库根）。**不会**把提交原文写进日报——它是模型归纳条目的依据，
+   * 留空则按 `reportRoot` 反推（上两级目录，通常就是仓库根）。
+   * **不会**把提交原文写进日报——它是模型归纳条目的依据，
    * 而日报明确禁止分支名/文件路径这类技术细节。
    */
   gitRepo: z<string, string, "volatile-defined">;
@@ -205,6 +212,15 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
   sessionIds: z<NoInfer<string[]>, NoInfer<string[]>, "volatile-defined">;
   /** 每个会话最多摘录多少字符。 */
   sessionMaxChars: z<number, number, "volatile-defined">;
+  /** 勾选的工作区 id：自动取这些工作区在目标日期有消息的会话（不需要逐会话勾选）。 */
+  sessionWorkspaceIds: z<NoInfer<string[]>, NoInfer<string[]>, "volatile-defined">;
+  /** 一次最多纳入多少个会话。 */
+  sessionMaxSessions: z<number, number, "volatile-defined">;
+  /**
+   * 日报格式模板（占位符文本），默认是标准两段式模板。
+   * 模板只管排版外壳；条目行仍须符合 `序号.【模块】-【事项】-【进度%，备注】` 的强校验。
+   */
+  reportTemplate: z<string, string, "volatile-defined">;
   /**
    * 大模型调用配置（草稿生成用）。
    *
@@ -300,6 +316,12 @@ interface DailyOptions {
   sessionIds: string[];
   /** 每个会话最多摘录多少字符。 */
   sessionMaxChars: number;
+  /** 勾选的工作区 id（自动取目标日期有消息的会话）。 */
+  sessionWorkspaceIds: string[];
+  /** 一次最多纳入多少个会话。 */
+  sessionMaxSessions: number;
+  /** 日报格式模板（默认值为标准两段式模板）。 */
+  reportTemplate: string;
   /** 大模型调用配置。 */
   llm: LlmOptions;
 }
@@ -328,7 +350,7 @@ export declare const ITEM_SOFT_CHARS = 60;
 /**
  * 技术过程细节黑名单：命中即拒绝，这些内容应放方案/执行结果文件。
  *
- * 逐条与参考实现一致——放宽任何一条都会让「简短直观」约束在执行面失效。
+ * 放宽任何一条都会让「简短直观」约束在执行面失效。
  */
 export declare const ITEM_FORBIDDEN: readonly {
   re: RegExp;
@@ -403,9 +425,10 @@ export declare function normalizeContent(content: string): string;
 /**
  * 日报「简短直观」硬校验：返回 errors（拒绝写入）与 softs（仅提示）。
  * @param content - 已归一化的正文（可含标题行）。
+ * @param template - 自定义日报模板；给出时放行模板里的普通文字行（如自定义小标题）。
  * @returns 校验结果，绝不抛异常。
  */
-export declare function lintDailyContent(content: string): DailyLint;
+export declare function lintDailyContent(content: string, template?: string): DailyLint;
 /**
  * 给正文补标题，保证每个写入块都能自证属于哪一段。
  *
@@ -489,9 +512,8 @@ export declare function draftNextItems(items: readonly string[], startIndex?: nu
 /**
  * 生成「提交到平台」用的粘贴文本：两段原文，每条一个 `<p>`，尖括号转义。
  *
- * 口径来自 `.kilo/command/submit-daily-report.md`：`keyItems` 取「昨日进度」段、
- * `todayFocus` 取「今日待办」段、`risksAndHelp` 留空。这里只负责把**本地日报**
- * 转成可粘贴的 HTML 片段，平台报送本身不经过本插件。
+ * 这里只负责把**本地日报**转成可粘贴的 HTML 片段（每条一个 `<p>`，尖括号转义），
+ * 平台报送本身不经过本插件。
  * @param text - 日报全文。
  * @returns 带段小标题的粘贴文本。
  */
@@ -861,10 +883,8 @@ export declare function sessionBlock(ctx: Context, options: DailyOptions, date: 
 /**
  * 生成注册进系统提示的「日报口径」。
  *
- * 为什么要这段提示而不是只靠工具描述：参考实现（Kilo）把口径写在
- * `.kilo/agent/daily-report.md` + `.kilo/command/submit-daily-report.md` 里，
- * 由项目配置引用；DSH 侧没有等价的"项目提示词文件"，所以口径随插件走——
- * 装上插件，模型就知道该怎么写日报，不需要额外配置。
+ * 为什么要这段提示而不是只靠工具描述：DSH 没有等价的"项目提示词文件"，
+ * 所以口径随插件走——装上插件，模型就知道该怎么写日报，不需要额外配置。
  *
  * 文本里的日期用**运行时求值**（而不是写死样例日期）：写死的日期过几天就会
  * 把模型带偏。
@@ -904,13 +924,20 @@ export declare function pendingHint(reportRoot: string, enabled: boolean, before
  * @param options - 生效配置。
  * @param workDate - 目标日期。
  * @param weekday - 目标日期是今天时给中文星期，否则空串。
- * @param extraBlock - 已渲染的额外证据块（例如目录素材），原样附在回执末尾。
+ * @param directoryBlock - 已渲染的目录素材证据块（放在 git 之后）。
+ * @param sessionBlock - 已渲染的 DSH 会话证据块（放在最前面，用户要求会话优先）。
  * @returns 多行文本。
  */
 export declare function renderEvidence(options: DailyOptions, workDate: {
   date: string;
   month: string;
-}, weekday: string, extraBlock?: string): string;
+}, weekday: string, directoryBlock?: string, sessionBlock?: string): string;
+/**
+ * 返回已配置的日报根目录；为空时抛出明确提示并终止当前工具调用。
+ * @param options - 生效配置。
+ * @returns 非空的日报根目录。
+ */
+export declare function requireReportRoot(options: DailyOptions): string;
 /**
  * 把一次写入渲染成面向模型的回执。
  * @param outcome - 写入的物理结果。

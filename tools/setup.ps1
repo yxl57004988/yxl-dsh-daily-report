@@ -255,7 +255,7 @@ if ($RegisterTask -and -not $CheckOnly) {
             Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
         }
         Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
-            -Settings $settings -Description '工作日定点弹出日报确认框（不依赖 Kilo）' | Out-Null
+            -Settings $settings -Description '工作日定点弹出日报确认框' | Out-Null
     }
 
     $info = Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction SilentlyContinue

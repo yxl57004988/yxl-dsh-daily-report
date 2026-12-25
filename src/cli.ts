@@ -10,7 +10,7 @@
  *   * 参数：`--help` / `--date` / `--root` / `--file` / `--out`
  *   * 正文：**优先 stdin**（整段读入，避免命令行长度限制与引号转义），
  *     没给 stdin 时读 `--file <路径>`
- *   * `--root` 缺省取 `DSH_DAILY_REPORT_ROOT`，再缺省取 config.ts 的默认根目录
+ *   * `--root` 缺省取 `DSH_DAILY_REPORT_ROOT`，再取本地配置里的 reportRoot（没有默认值；仍为空则报错）
  *
  * 输出约定
  *   * stdout：**只输出一段 JSON**（`{"ok":true,...}` / `{"ok":false,"error":...}`），
@@ -20,7 +20,7 @@
  *   * 退出码：成功 0；用法/校验失败 1
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { DEFAULT_REPORT_ROOT, resolveDailyConfig } from './config.js'
+import { resolveDailyConfig } from './config.js'
 import type { DailyOptions } from './config.js'
 import { collectDirectoryEvidenceList, renderDirectoryEvidence } from './directory.js'
 import {
@@ -41,6 +41,7 @@ import {
   reportPaths,
   softWarnings,
   submissionText,
+  validateReportTemplate,
   writeReport,
   type ReportOutline,
 } from './daily.js'
@@ -94,12 +95,12 @@ const USAGE = `daily-report CLI —— 日报校验与落盘（与 DSH 插件共
       只做校验，不写盘。输出 {"ok":true,errors,softs,itemCount}
 
   node lib/cli.js submit-text [--file <日报文件>] [--root <目录>] [--date yyyy-mm-dd]
-      把日报转成可粘贴到 AI-work 的文本（每条一个 <p>，尖括号已转义）。
+      把日报转成可粘贴的文本（每条一个 <p>，尖括号已转义）。
 
   node lib/cli.js --help
 
 环境变量：
-  DSH_DAILY_REPORT_ROOT   日报根目录；缺省 ${DEFAULT_REPORT_ROOT}
+  DSH_DAILY_REPORT_ROOT   日报根目录；未设置时读取本地配置的 reportRoot（未配置目录会报错）
 `
 
 /**
@@ -170,9 +171,10 @@ function parseArgs(argv: readonly string[]): CliArgs {
 }
 
 /**
- * 解析生效的日报根目录：`--root` > `DSH_DAILY_REPORT_ROOT` > 默认值。
+ * 解析生效的日报根目录：`--root` > `DSH_DAILY_REPORT_ROOT` > 本地配置文件 reportRoot。
+ * 没有任何默认目录；都为空时返回空串，由需要目录的子命令抛错提示。
  * @param fromArgs - `--root` 的取值。
- * @returns 根目录绝对路径。
+ * @returns 根目录；未配置时为空串。
  */
 function resolveRoot(fromArgs: string | undefined): string {
   const explicit = fromArgs?.trim()
@@ -181,7 +183,20 @@ function resolveRoot(fromArgs: string | undefined): string {
   const fromEnv = process.env.DSH_DAILY_REPORT_ROOT?.trim()
   if (fromEnv !== undefined && fromEnv.length > 0) return fromEnv
 
-  return DEFAULT_REPORT_ROOT
+  return resolveDailyConfig(undefined).reportRoot
+}
+
+/**
+ * 校验 CLI 需要日报目录的子命令确实拿到了目录。
+ * @param root - resolveRoot 的结果。
+ * @returns 非空日报根目录。
+ */
+function requireCliReportRoot(root: string): string {
+  if (root.length > 0) return root
+  throw new Error(
+    '未配置日报目录：请用 --root <目录> 指定，或设置环境变量 DSH_DAILY_REPORT_ROOT，' +
+    '或先到「设置 → 日报 → 日报目录」选择/填写目录（本次未读写任何日报文件）。',
+  )
 }
 
 /**
@@ -277,19 +292,24 @@ async function cliDirectoryText(options: DailyOptions, date: string): Promise<st
  * @returns 进程退出码。
  */
 function runWrite(args: CliArgs, root: string): number {
+  root = requireCliReportRoot(root)
   const workDate = resolveDate(args.date)
   const content = normalizeContent(readContent(args))
   if (content.length === 0) throw new Error('日报正文为空。')
 
+  const options = resolveDailyConfig({ reportRoot: root })
+  if (options.reportTemplate.length > 0) {
+    const templateError = validateReportTemplate(options.reportTemplate)
+    if (templateError !== undefined) throw new Error(`自定义日报模板不合法：${templateError}`)
+  }
   const { body, autoTitled } = ensureTitle(content, workDate.date)
 
-  const lint = lintDailyContent(body)
+  const lint = lintDailyContent(body, options.reportTemplate)
   if (lint.errors.length > 0) {
     emit({ ok: false, error: '格式校验未通过', errors: lint.errors, softs: lint.softs }, args.out)
     return 1
   }
 
-  const options = resolveDailyConfig({ reportRoot: root })
   const { file } = reportPaths(root, workDate)
   const existed = existsSync(file)
   const previous = existed ? readFileSync(file, 'utf-8') : undefined
@@ -325,6 +345,7 @@ function runWrite(args: CliArgs, root: string): number {
  * @returns 进程退出码。
  */
 async function runDraft(args: CliArgs, root: string): Promise<number> {
+  root = requireCliReportRoot(root)
   const workDate = resolveDate(args.date)
   const options = resolveDailyConfig({ reportRoot: root })
   const outline = reportOutline(root, workDate)
@@ -339,12 +360,13 @@ async function runDraft(args: CliArgs, root: string): Promise<number> {
     gitText,
     repo: gitReposOf(options).join('、'),
     ...(directoryText.length > 0 ? { directoryText } : {}),
+    template: options.reportTemplate,
   })
 
   let written: string | undefined
   if (args.save) {
     const { body } = ensureTitle(result.content, workDate.date)
-    const lint = lintDailyContent(body)
+    const lint = lintDailyContent(body, options.reportTemplate)
     if (lint.errors.length > 0) {
       // 模型偶尔会写出超长/含细节的条目：明确拒绝并把它写的内容回给调用方改。
       emit({
@@ -399,23 +421,25 @@ async function main(): Promise<number> {
 
   switch (args.command) {
     case 'outline': {
-      const options = resolveDailyConfig({ reportRoot: root })
-      const outline: ReportOutline = reportOutline(root, resolveDate(args.date))
+      const reportRoot = requireCliReportRoot(root)
+      const options = resolveDailyConfig({ reportRoot })
+      const outline: ReportOutline = reportOutline(reportRoot, resolveDate(args.date))
       const directoryText = await cliDirectoryText(options, outline.date)
-      const gitText = cliGitText(root, options, outline.date, args)
+      const gitText = cliGitText(reportRoot, options, outline.date, args)
       emit({ ok: true, ...outline, gitText, directoryText }, args.out)
       return 0
     }
 
     case 'draft':
-      return await runDraft(args, root)
+      return await runDraft(args, requireCliReportRoot(root))
 
     case 'write':
-      return runWrite(args, root)
+      return runWrite(args, requireCliReportRoot(root))
 
     case 'check': {
       const content = normalizeContent(readContent(args))
-      const lint = lintDailyContent(content)
+      const options = resolveDailyConfig({ reportRoot: root })
+      const lint = lintDailyContent(content, options.reportTemplate)
       emit({ ok: lint.errors.length === 0, errors: lint.errors, softs: lint.softs, itemCount: lint.itemCount }, args.out)
       return lint.errors.length === 0 ? 0 : 1
     }
@@ -423,7 +447,7 @@ async function main(): Promise<number> {
     case 'submit-text': {
       const text = args.file !== undefined
         ? readFileSync(args.file, 'utf-8')
-        : readFileSync(reportPaths(root, resolveDate(args.date)).file, 'utf-8')
+        : readFileSync(reportPaths(requireCliReportRoot(root), resolveDate(args.date)).file, 'utf-8')
       emit({ ok: true, text: submissionText(text) }, args.out)
       return 0
     }

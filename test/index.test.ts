@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -34,7 +35,8 @@ import {
   topDirs,
   writeReport,
 } from '../src/daily.js'
-import { DEFAULT_REPORT_ROOT as REAL_REPORT_ROOT } from '../src/config.js'
+/** 需要真实 git 仓库的用例才用；通过环境变量显式提供日报根目录，默认跳过（开源仓库不带个人路径）。 */
+const REAL_REPORT_ROOT = process.env.DSH_TEST_REAL_REPORT_ROOT?.trim() ?? ''
 
 /**
  * 单元测试。
@@ -43,14 +45,15 @@ import { DEFAULT_REPORT_ROOT as REAL_REPORT_ROOT } from '../src/config.js'
  * EPERM），所以日常回归走 `node scripts/smoke.mjs`；这里的用例留给能起子进程的
  * 环境或 CI。两者互补：smoke 校验**产物形状**，这里校验**语义**。
  *
- * 依赖真实仓库的用例（gitEvidence）在仓库不存在时自动跳过，所以在没有
- * `D:\www\xt-api` 的机器上整套也是绿的。
+ * 依赖真实仓库的用例（gitEvidence）只在显式提供 DSH_TEST_REAL_REPORT_ROOT 且仓库存在时运行，
+ * 否则自动跳过——开源仓库不带个人路径，在别人的机器上整套也是绿的。
  */
 
 const tempDirs: string[] = []
 
 /** 本机默认日报根目录对应的 git 仓库是否存在（不存在就跳过真实 git 用例）。 */
 function defaultRepoExists(): boolean {
+  if (REAL_REPORT_ROOT.length === 0) return false
   return existsSync(join(REAL_REPORT_ROOT, '..', '..', '.git'))
 }
 
@@ -80,7 +83,6 @@ describe('resolveDailyConfig', () => {
   // .default() 折进 config，兜底在代码里。
   it('缺省时回退到代码里的兜底值', () => {
     expect(resolveDailyConfig(undefined)).toMatchObject({
-      reportRoot: DEFAULT_REPORT_ROOT,
       itemSoftChars: 60,
       inlinePendingItems: true,
       includeGitEvidence: true,
@@ -93,6 +95,8 @@ describe('resolveDailyConfig', () => {
       directoryMaxImages: 6,
       directoryTextChars: 800,
     })
+    expect(DEFAULT_REPORT_ROOT).toBe('')
+    expect(resolveDailyConfig({ reportRoot: '' }).reportRoot).toBe('')
   })
 
   it('解引用 .volatile() 的稳定引用（DSH 0.3 起 apply 收到的是 Volatile<T>）', () => {
@@ -112,7 +116,7 @@ describe('resolveDailyConfig', () => {
   })
 
   it('把纯空白根目录视作未设置', () => {
-    expect(resolveDailyConfig({ reportRoot: '   ' }).reportRoot).toBe(DEFAULT_REPORT_ROOT)
+    expect(resolveDailyConfig({ reportRoot: '   ' }).reportRoot).toBe('')
   })
 
   it('剥掉根目录首尾空白', () => {
@@ -384,7 +388,11 @@ describe('git 证据（依赖真实仓库；不存在时自动跳过）', () => 
       expect(evidence.ok).toBe(true)
       expect(evidence.repo).toBe('D:\\www\\xt-api')
       expect(evidence.total).toBeGreaterThan(0)
-      expect(evidence.author).toBe('57004988@qq.com')
+      const repoEmail = execFileSync('git', ['config', 'user.email'], {
+        cwd: 'D:\\www\\xt-api',
+        encoding: 'utf8',
+      }).trim()
+      expect(evidence.author).toBe(repoEmail)
       expect(evidence.filteredByAuthor).toBe(true)
       // 渲染出来的文本不含任何完整文件路径（日报禁止技术细节）。
       expect(evidence.text).not.toContain('.php')
@@ -544,6 +552,17 @@ function fakeContext(): { ctx: Context; registered: RegisteredTool[] } {
 }
 
 describe('apply / execute', () => {
+  it('未配置日报目录时调用工具：给出明确提示并终止（取证/写盘都不执行）', async () => {
+    const { ctx, registered } = fakeContext()
+    apply(ctx, { reportRoot: '', includeGitEvidence: false })
+
+    await expect(registered[0]!.execute({})).rejects.toThrow(/未配置日报目录/)
+    await expect(registered[0]!.execute({
+      content: '2026-10-09（今日待办）\n1.甲<100%>',
+      work_date: '2026-10-09',
+    })).rejects.toThrow(/未配置日报目录/)
+  })
+
   it('注册 daily_report 工具', () => {
     const { ctx, registered } = fakeContext()
     apply(ctx, { reportRoot: tempRoot() })

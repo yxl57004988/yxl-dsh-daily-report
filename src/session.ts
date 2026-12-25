@@ -83,6 +83,12 @@ function errorText(error: unknown): string {
 function isInjectedUserNotice(text: string): boolean {
   const trimmed = text.trimStart()
   if (trimmed.startsWith('<system-reminder>')) return true
+  if (trimmed.startsWith('Current runtime context.')) return true
+  if (trimmed.startsWith('Time sampled while preparing')) return true
+  if (trimmed.startsWith('This is an automatically generated checkpoint')) return true
+  if (trimmed.startsWith('This session has a fresh persistent PTC environment')) return true
+  if (trimmed.startsWith('The following information describes your current session')) return true
+  if (trimmed.startsWith('[model changed:')) return true
   if (trimmed.startsWith('The user changed the approval policy')) return true
   if (/^The (earlier|following) instructions from plugin:/.test(trimmed)) return true
   if (/^background job \S+ .* finished/i.test(trimmed)) return true
@@ -265,6 +271,92 @@ export async function collectSessionEvidence(
   return results
 }
 
+/** `ctx.workspaceRegistry` 的最小结构（只读用）。 */
+export interface WorkspaceRegistryLike {
+  list?: () => readonly WorkspaceLike[]
+}
+
+interface WorkspaceLike {
+  id?: unknown
+  title?: unknown
+  sessionIds?: readonly unknown[]
+  getSessionHeaders?: () => readonly unknown[]
+}
+
+/**
+ * 按「工作区」采集会话证据：勾选工作区后，自动取这些工作区在目标日期
+ * 有用户/助手消息的会话，不需要逐会话勾选。
+ * @param workspaceRegistry - `ctx.workspaceRegistry`。
+ * @param persistence - `ctx.sessionPersistence`。
+ * @param options - 选中的工作区 id、目标日期、每会话字符预算、最多纳入会话数。
+ * @returns 有消息的会话证据（按读取顺序，受 maxSessions 限制）。
+ */
+export async function collectWorkspaceSessionEvidence(
+  workspaceRegistry: unknown,
+  persistence: unknown,
+  options: { workspaceIds: readonly string[]; date: string; maxChars: number; maxSessions: number },
+): Promise<SessionEvidence[]> {
+  const ids = new Set(options.workspaceIds.map((id) => id.trim()).filter((id) => id.length > 0))
+  if (ids.size === 0) return []
+
+  const window = dayWindow(options.date)
+  if (window === undefined) return []
+
+  const registry = workspaceRegistry as WorkspaceRegistryLike | undefined
+  if (registry === undefined || registry === null || typeof registry.list !== 'function') {
+    return []
+  }
+
+  let workspaces: readonly WorkspaceLike[]
+  try {
+    workspaces = registry.list()
+  } catch {
+    return []
+  }
+
+  const seen = new Set<string>()
+  const candidates: string[] = []
+  for (const workspace of workspaces) {
+    if (!workspace || typeof workspace !== 'object') continue
+    if (!ids.has(String(workspace.id ?? ''))) continue
+    const sessionIds = Array.isArray(workspace.sessionIds) ? workspace.sessionIds : []
+    let headers: readonly unknown[] = []
+    try {
+      headers = typeof workspace.getSessionHeaders === 'function' ? workspace.getSessionHeaders() : []
+    } catch {
+      headers = []
+    }
+    const headerById = new Map<string, { origin?: unknown; createdAt?: unknown }>()
+    for (const raw of headers) {
+      if (raw === null || typeof raw !== 'object') continue
+      const header = raw as { id?: unknown; origin?: unknown; createdAt?: unknown }
+      headerById.set(String(header.id ?? ''), header)
+    }
+    for (const rawId of sessionIds) {
+      const sessionId = String(rawId ?? '')
+      if (sessionId.length === 0 || seen.has(sessionId)) continue
+      seen.add(sessionId)
+      const header = headerById.get(sessionId)
+      // 子代理会话不是人写的日报素材。
+      if (header?.origin === 'subagent') continue
+      // 目标日期结束后才创建的会话，不可能有当天的消息。
+      if (typeof header?.createdAt === 'number' && header.createdAt >= window[1]) continue
+      candidates.push(sessionId)
+    }
+  }
+
+  const maxSessions = Math.max(1, Math.floor(options.maxSessions))
+  const results: SessionEvidence[] = []
+  for (const sessionId of candidates) {
+    const evidence = await readSessionEvidence(persistence, sessionId, window[0], window[1], options.maxChars)
+    if (evidence.ok && evidence.messageCount > 0) {
+      results.push(evidence)
+    }
+    if (results.length >= maxSessions) break
+  }
+  return results
+}
+
 /**
  * 把会话证据渲染成给模型看的文本块。
  * @param evidences - 会话证据列表。
@@ -279,7 +371,7 @@ export function renderSessionEvidence(evidences: readonly SessionEvidence[], dat
 
   const lines: string[] = []
   lines.push(
-    `💬 会话素材：勾选的 ${evidences.length} 个 DSH 会话中，${usable.length} 个在 ${date} 有消息` +
+    `💬 会话素材：${usable.length} 个 DSH 会话在 ${date} 有消息` +
     `${empty.length > 0 ? `，${empty.length} 个当天没有消息` : ''}` +
     `${failed.length > 0 ? `，${failed.length} 个读取失败` : ''}`,
   )

@@ -4,16 +4,12 @@
  * 这样拆开是为了让 `lib/index.js` 的具名导出能被冒烟脚本直接断言，
  * 不必为了测一条正则去起一个插件上下文（见 test/index.test.ts）。
  *
- * 移植自参考实现 `D:\www\xt-api\.kilo\plugin\tools\daily-report.tool.ts`（Kilo 插件）。
- * 两处刻意的差异：
+ * 几个设计要点：
  *
- *   1. **根目录可配置**：参考实现用 `resolve(__dirname, '..', '..', 'daily_reports')`
- *      从插件目录反推，插件一挪窝就写错地方；这里改为 `config.reportRoot`，
- *      缺省仍落在同一个 `D:\www\xt-api\.kilo\daily_reports`，历史日报不断档。
- *   2. **标题行必补**：参考实现只在「首行不是标题行」时补标题，若模型只传正文
- *      条目而当日文件已存在，追加进去的条目会挂在上一个段标题下。
- *      这里改为**只在正文自身没有标题行时**补一行 `{日期}（今日待办）` 打头，
- *      保证每个追加块都能自证它属于哪一段。
+ *   1. **根目录必须配置**：用 `config.reportRoot`（可在设置页选/填）；
+ *      没有默认值，空目录由工具/CLI 提示并终止，不读写任何文件。
+ *   2. **标题行必补**：只在正文自身没有标题行时补一行 `{日期}（今日待办）` 打头，
+ *      保证每个新增块都能自证它属于哪一段。
  */
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { closeSync, openSync, rmSync } from 'node:fs'
@@ -43,7 +39,7 @@ export const ITEM_SOFT_CHARS = 60
 /**
  * 技术过程细节黑名单：命中即拒绝，这些内容应放方案/执行结果文件。
  *
- * 逐条与参考实现一致——放宽任何一条都会让「简短直观」约束在执行面失效。
+ * 放宽任何一条都会让「简短直观」约束在执行面失效。
  */
 export const ITEM_FORBIDDEN: readonly { re: RegExp; label: string }[] = [
   { re: /undefined array key/i, label: 'PHP 报错原文' },
@@ -158,13 +154,15 @@ export function normalizeContent(content: string): string {
 /**
  * 日报「简短直观」硬校验：返回 errors（拒绝写入）与 softs（仅提示）。
  * @param content - 已归一化的正文（可含标题行）。
+ * @param template - 自定义日报模板；给出时放行模板里的普通文字行（如自定义小标题）。
  * @returns 校验结果，绝不抛异常。
  */
-export function lintDailyContent(content: string): DailyLint {
+export function lintDailyContent(content: string, template = ''): DailyLint {
   const errors: string[] = []
   const softs: string[] = []
   let itemIndex = 0
   let titleCount = 0
+  const templateMatchers = templateLineMatchers(template)
 
   content.split('\n').forEach((raw, i) => {
     const line = raw.trim()
@@ -173,6 +171,7 @@ export function lintDailyContent(content: string): DailyLint {
       titleCount += 1
       return
     }
+    if (templateMatchers.some((matcher) => matcher.test(line))) return
     if (!ITEM_RE.test(line)) {
       errors.push(`第 ${i + 1} 行不是合规条目（需以「序号.」开头）：${line.slice(0, 20)}…`)
       return
@@ -193,6 +192,92 @@ export function lintDailyContent(content: string): DailyLint {
   })
 
   return { errors, softs, itemCount: itemIndex, titleCount }
+}
+
+/** 自定义日报模板可用的占位符。 */
+export const REPORT_TEMPLATE_PLACEHOLDERS = [
+  'date', 'weekday', 'previousDate', 'previousItems', 'newItems', 'items',
+] as const
+
+const TEMPLATE_TOKEN_RE = /\{\{\s*([a-zA-Z][\w-]*)\s*\}\}/g
+const TEMPLATE_BLOCK_LINE_RE = /^\{\{\s*(?:items|previousItems|newItems)\s*\}\}$/
+const TEMPLATE_BLOCK_ANY_RE = /\{\{\s*(?:items|previousItems|newItems)\s*\}\}/
+
+/**
+ * 校验用户自定义的日报格式模板。
+ *
+ * 模板只约束「外壳」（标题、段落文字、顺序），条目行仍必须是
+ * `序号.【模块】-【事项】-【进度%，备注】`。模板不能为空，且必须包含 `{{items}}`。
+ * @param template - 设置页填的模板文本。
+ * @returns 错误文本；合法时返回 undefined。
+ */
+export function validateReportTemplate(template: string): string | undefined {
+  const text = template.replace(/\r\n/g, '\n').trim()
+  if (text.length === 0) return '模板不能为空；必须包含 {{items}} 占位符'
+
+  const names = new Set<string>()
+  for (const match of text.matchAll(TEMPLATE_TOKEN_RE)) names.add(match[1] ?? '')
+  const allowed = new Set<string>(REPORT_TEMPLATE_PLACEHOLDERS)
+  const unknown = [...names].filter((name) => !allowed.has(name))
+  if (unknown.length > 0) {
+    return `未知占位符：${unknown.map((name) => `{{${name}}}`).join('、')}`
+  }
+  if (!names.has('items')) return '模板必须包含 {{items}} 占位符'
+
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim()
+    if (TEMPLATE_BLOCK_ANY_RE.test(trimmed) && !TEMPLATE_BLOCK_LINE_RE.test(trimmed)) {
+      return '{{items}} / {{previousItems}} / {{newItems}} 必须各自单独占一行'
+    }
+  }
+
+  // 第一行必须仍是可识别的日期标题，确保 ensureTitle / 分段解析能工作。
+  const sample = text
+    .replace(/\{\{\s*date\s*\}\}/g, '2026-01-01')
+    .replace(/\{\{\s*previousDate\s*\}\}/g, '2025-12-31')
+    .replace(/\{\{\s*weekday\s*\}\}/g, '周四')
+  const firstLine = sample.split('\n').map((line) => line.trim()).find((line) => line.length > 0) ?? ''
+  if (!TITLE_RE.test(firstLine)) {
+    return '模板第一行必须是日期标题，例如 {{date}}（今日待办）'
+  }
+  return undefined
+}
+
+/**
+ * 把模板里的占位符换成示例值，用于设置页的即时预览。
+ * @param template - 模板文本。
+ * @returns 填好示例的文本。
+ */
+export function renderTemplateSample(template: string): string {
+  return template.replace(/\r\n/g, '\n')
+    .replace(/\{\{\s*date\s*\}\}/g, '2026-08-18')
+    .replace(/\{\{\s*previousDate\s*\}\}/g, '2026-08-17')
+    .replace(/\{\{\s*weekday\s*\}\}/g, '周二')
+    .replace(/\{\{\s*previousItems\s*\}\}/g, '1.【模块】-【未完成事项示例】-【60%，待验证】')
+    .replace(/\{\{\s*newItems\s*\}\}/g, '2.【模块】-【今日新增事项示例】-【100%，已提交】')
+    .replace(/\{\{\s*items\s*\}\}/g, '1.【模块】-【示例事项】-【100%，已提交】')
+}
+
+/** 把模板的普通文本行转成正则，供 lint 放行自定义标题/说明行。 */
+function templateLineMatchers(template: string): RegExp[] {
+  const text = template.replace(/\r\n/g, '\n').trim()
+  if (text.length === 0) return []
+  const matchers: RegExp[] = []
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (line.length === 0 || TEMPLATE_BLOCK_LINE_RE.test(line)) continue
+    const pattern = line
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/\{\{\s*(?:date|previousDate)\s*\}\}/g, '\\d{4}-\\d{2}-\\d{2}')
+      .replace(/\{\{\s*weekday\s*\}\}/g, '(?:周|星期)[一二三四五六日天]')
+      .replace(/\{\{\s*[a-zA-Z][\w-]*\s*\}\}/g, '.*')
+    try {
+      matchers.push(new RegExp(`^${pattern}$`))
+    } catch {
+      // 非法正则不会让整份校验炸掉；这一行只是不放行。
+    }
+  }
+  return matchers
 }
 
 /**
@@ -376,9 +461,8 @@ export function draftNextItems(items: readonly string[], startIndex = 1): string
 /**
  * 生成「提交到平台」用的粘贴文本：两段原文，每条一个 `<p>`，尖括号转义。
  *
- * 口径来自 `.kilo/command/submit-daily-report.md`：`keyItems` 取「昨日进度」段、
- * `todayFocus` 取「今日待办」段、`risksAndHelp` 留空。这里只负责把**本地日报**
- * 转成可粘贴的 HTML 片段，平台报送本身不经过本插件。
+ * 这里只负责把**本地日报**转成可粘贴的 HTML 片段（每条一个 `<p>`，尖括号转义），
+ * 平台报送本身不经过本插件。
  * @param text - 日报全文。
  * @returns 带段小标题的粘贴文本。
  */
@@ -535,8 +619,7 @@ export interface GitOptions {
 /**
  * 从日报根目录反推默认的 git 仓库。
  *
- * 日报默认落在 `<工作区>\.kilo\daily_reports`，工作区根再上两级就是
- * `<工作区>`（例如 `D:\www\xt-api`），也就是通常的仓库根。
+ * 从日报根目录往上的两级通常就是工作区（仓库根）。
  * @param reportRoot - 日报根目录。
  * @returns 候选仓库目录（不保证存在）。
  */
@@ -941,13 +1024,17 @@ export function draftPrompt(input: {
   directoryText?: string
   /** DSH 会话证据文本（`renderSessionEvidence` 的产物）；未启用时省略。 */
   sessionText?: string
+  /** 日报格式模板；不传时沿用旧的「只输出条目行」提示。 */
+  template?: string
 }): string {
   const carried = input.ownItems.length > 0
     ? input.ownItems.map((line) => `  ${line}`).join('\n')
     : '  （上一份没有未完成事项）'
 
   return [
-    `你是资深研发，帮我把「${input.date}」的工作汇总成日报的「今日待办」段落。`,
+    input.template !== undefined && input.template.trim().length > 0
+      ? `你是资深研发，帮我把「${input.date}」的工作按下面的日报格式模板汇总成日报。`
+      : `你是资深研发，帮我把「${input.date}」的工作汇总成日报的「今日待办」段落。`,
     '',
     '【条目模板】`序号.【模块】-【事项】-【进度%，备注】`',
     '真实样例（照这个长度与颗粒度写）：',
@@ -968,18 +1055,28 @@ export function draftPrompt(input: {
     '6. 下面是**昨日未完成**、今天仍继续的事项，请原样带入（可更新进度，不要改写措辞）：',
     carried,
     '',
+    ...(input.sessionText !== undefined && input.sessionText.length > 0
+      ? ['', '【今日 DSH 会话（原文摘录，仅作归纳依据）】', input.sessionText]
+      : []),
     `【今日 git 提交（来自 ${input.repo}，技术语言，仅作归纳依据）】`,
     input.gitText.length > 0 ? input.gitText : '（当天没有提交记录）',
     ...(input.directoryText !== undefined && input.directoryText.length > 0
       ? ['', '【今日素材目录（文本摘录 / 图片描述，仅作归纳依据）】', input.directoryText]
       : []),
-    ...(input.sessionText !== undefined && input.sessionText.length > 0
-      ? ['', '【今日 DSH 会话（原文摘录，仅作归纳依据）】', input.sessionText]
-      : []),
     '',
     '【输出格式】',
-    '只输出条目行本身，编号从 1 开始连续；**不要输出标题行、不要任何解释、不要代码块**。',
-    '先排上面那些原样承继的未完成项，再接今天新增的。',
+    ...(input.template !== undefined && input.template.trim().length > 0
+      ? [
+          '严格按下面的【日报格式模板】输出完整正文：把 {{...}} 占位符替换成真实内容；',
+          '条目仍必须遵守上面的硬性要求；不要输出额外解释或代码块。',
+          '',
+          '【日报格式模板】',
+          input.template.trim(),
+        ]
+      : [
+          '只输出条目行本身，编号从 1 开始连续；**不要输出标题行、不要任何解释、不要代码块**。',
+          '先排上面那些原样承继的未完成项，再接今天新增的。',
+        ]),
   ].join('\n')
 }
 
@@ -1028,6 +1125,8 @@ export async function draftDailyReport(
     directoryText?: string
     /** DSH 会话证据文本；未启用时省略。 */
     sessionText?: string
+    /** 日报格式模板；不传时沿用旧的「只输出条目行」提示。 */
+    template?: string
   },
 ): Promise<DraftResult> {
   const { llm } = options
@@ -1054,7 +1153,12 @@ export async function draftDailyReport(
         temperature: llm.temperature,
         max_tokens: llm.maxTokens,
         messages: [
-          { role: 'system', content: '你是严谨的中文研发日报助手，只输出要求格式的条目行，从不编造事实。' },
+          {
+            role: 'system',
+            content: input.template !== undefined && input.template.trim().length > 0
+              ? '你是严谨的中文研发日报助手，只输出要求格式的日报正文，从不编造事实。'
+              : '你是严谨的中文研发日报助手，只输出要求格式的条目行，从不编造事实。',
+          },
           { role: 'user', content: draftPrompt({ ...input, itemSoftChars: options.itemSoftChars }) },
         ],
       }),
@@ -1084,19 +1188,43 @@ export async function draftDailyReport(
   const raw = payload.choices?.[0]?.message?.content ?? ''
   if (raw.trim().length === 0) throw new Error('大模型返回了空内容。')
 
-  const items = parseDraftItems(raw)
-  if (items.length === 0) {
-    throw new Error(`模型输出里没有可用条目行。原始输出：${raw.slice(0, 200)}`)
+  const template = input.template?.trim() ?? ''
+  let content: string
+  let items: string[]
+  if (template.length > 0) {
+    // 有模板时模型应当输出整份正文（含标题、段落文字与占位符替换结果）。
+    // 去掉代码围栏，并从第一个标题行开始截取，避免模型前缀的客套话进正文。
+    const fenced = raw
+      .replace(/\r\n/g, '\n')
+      .trim()
+      .replace(/^```[^\n]*\n/, '')
+      .replace(/\n```\s*$/, '')
+      .trim()
+    const lines = fenced.split('\n')
+    const titleIndex = lines.findIndex((line) => TITLE_RE.test(line.trim()))
+    const picked = titleIndex > 0 ? lines.slice(titleIndex).join('\n') : fenced
+    content = ensureTitle(normalizeContent(picked), input.date).body
+    items = parseDraftItems(content)
+    if (items.length === 0) {
+      throw new Error(`模型输出里没有可用条目行。原始输出：${raw.slice(0, 200)}`)
+    }
+  } else {
+    items = parseDraftItems(raw)
+    if (items.length === 0) {
+      throw new Error(`模型输出里没有可用条目行。原始输出：${raw.slice(0, 200)}`)
+    }
+
+    // 无模板时标题行由调用方保证：模型只负责条目，两段式结构不会被它的自由发挥破坏。
+    content = `${input.date}（今日待办）\n${items.join('\n')}`
   }
 
-  // 标题行由调用方保证：模型只负责条目，两段式结构不会被它的自由发挥破坏。
-  const content = `${input.date}（今日待办）\n${items.join('\n')}`
+  const lint = template.length > 0 ? lintDailyContent(content, template) : lintDailyContent(content)
 
   return {
     content,
     raw,
     items,
-    lint: lintDailyContent(content),
+    lint,
     durationMs: Date.now() - started,
     usage: payload.usage === undefined
       ? undefined

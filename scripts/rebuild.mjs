@@ -144,7 +144,7 @@ function isThisPlugin(value) {
   const normalizedEntry = entryAbs.replaceAll('\\', '/').toLowerCase()
   if (normalized === normalizedEntry) return true
   // 只认自己的目录：所有插件的入口都叫 lib/index.js，早先这条后缀匹配会把
-  // 同 patch 里的 hello-plugin / aiwork-mcp 也改成自己（实测踩过）。
+  // 同 patch 里的其它插件也改成自己（实测踩过）。
   const pluginFolder = basename(pluginDir).toLowerCase()
   return normalized.endsWith(`/${pluginFolder}/${entryRel.replaceAll('\\', '/').toLowerCase()}`)
 }
